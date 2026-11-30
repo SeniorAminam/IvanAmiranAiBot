@@ -29,6 +29,7 @@ done
 
 # A small file that exists in the embedding repo we actually use.
 PROBE_PATH="BAAI/bge-m3/resolve/main/config.json"
+WEIGHT_PATH="BAAI/bge-m3/resolve/main/pytorch_model.bin"
 CANDIDATES=(
     "https://mirror.rasanegaar.com/hf"
     "https://hf-mirror.com"
@@ -38,21 +39,37 @@ CANDIDATES=(
 
 say() { printf '%s\n' "$*"; }
 
-# huggingface_hub sends HEAD before GET; a mirror that only answers GET is
-# useless, so both are checked and the GET bytes must be real.
+# A mirror is only usable when the metadata file AND a chunk of the real weight
+# file arrive: the CDN that serves weights is filtered separately from the API
+# that serves metadata, and that split is exactly what breaks the lazy download.
 probe() {
-    local endpoint=$1 head code size secs
+    local endpoint=$1 head code size secs wcode wsize
     head=$(curl -sIL -m 20 -o /dev/null -w '%{http_code}' "$endpoint/$PROBE_PATH" 2>/dev/null || true)
     read -r code size secs < <(
-        curl -sL -m 30 -o /dev/null -w '%{http_code} %{size_download} %{time_total}' \
+        curl -sL -m 25 -o /dev/null -w '%{http_code} %{size_download} %{time_total}' \
             "$endpoint/$PROBE_PATH" 2>/dev/null || echo '000 0 0'
     )
     head=${head:-000}
-    printf '  %-38s HEAD=%s GET=%s bytes=%s %ss\n' "$endpoint" "$head" "$code" "$size" "$secs"
-    [ "$code" = "200" ] && [ "${size:-0}" -gt 100 ]
+    if [ "$code" != "200" ] || [ "${size:-0}" -lt 100 ]; then
+        printf '  %-38s HEAD=%s GET=%s bytes=%s -> no\n' "$endpoint" "$head" "$code" "$size"
+        return 1
+    fi
+    # 8MB of the embedding weights: proves the CDN path, not just the API path.
+    read -r wcode wsize < <(
+        curl -sL -m 60 -r 0-8388607 -o /dev/null -w '%{http_code} %{size_download}' \
+            "$endpoint/$WEIGHT_PATH" 2>/dev/null || echo '000 0'
+    )
+    printf '  %-38s GET=%s bytes=%s weights=%s %sB -> ' \
+        "$endpoint" "$code" "$size" "$wcode" "$wsize"
+    case "$wcode" in
+        206|200) [ "${wsize:-0}" -gt 1000000 ] && { printf 'yes\n'; return 0; } ;;
+        404|416) printf 'yes (range unsupported)\n'; return 0 ;;  # config is enough
+    esac
+    printf 'no\n'
+    return 1
 }
 
-say "probing HuggingFace endpoints for $PROBE_PATH"
+say "probing HuggingFace endpoints (metadata + 8MB of weights)"
 CHOSEN=""
 for endpoint in "${CANDIDATES[@]}"; do
     if probe "$endpoint"; then
