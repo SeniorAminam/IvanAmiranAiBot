@@ -18,12 +18,16 @@
 #   scripts/fetch_models.sh --no-pull            probe + persist, no download
 #   scripts/fetch_models.sh --source modelscope  skip the HF probe
 #
+# The docker socket and ./model-cache belong to root on a stock install, so the
+# script re-runs itself through sudo when the current user cannot use them.
+#
 # Exit status: 0 on success, 1 when nothing works or a model will not load.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+ORIG_ARGS=("$@")
 CHECK_ONLY=0
 NO_PULL=0
 SOURCE=auto
@@ -38,11 +42,36 @@ while [ "$#" -gt 0 ]; do
                 *) printf 'unknown source: %s (use hf, modelscope or auto)\n' "${1:-}" >&2; exit 1 ;;
             esac
             ;;
-        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) printf 'unknown argument: %s\n' "$1" >&2; exit 1 ;;
     esac
     shift
 done
+
+# On a stock install the docker socket belongs to root and ./model-cache was
+# created root-owned by the containers, so an unprivileged run dies with
+# "mkdir: Permission denied" halfway through the download. Find that out once,
+# up front, and re-run the whole script through sudo.
+needs_root=0
+if [ "$CHECK_ONLY" -eq 0 ]; then
+    if ! command -v docker >/dev/null 2>&1; then
+        printf 'docker is not installed\n' >&2
+        exit 1
+    fi
+    if ! docker info >/dev/null 2>&1; then
+        needs_root=1
+    elif [ -d "$ROOT/model-cache" ] && [ ! -w "$ROOT/model-cache" ]; then
+        needs_root=1
+    fi
+fi
+if [ "$needs_root" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
+    if command -v sudo >/dev/null 2>&1; then
+        printf 'docker or ./model-cache needs root here; re-running with sudo\n'
+        exec sudo bash "${BASH_SOURCE[0]}" "${ORIG_ARGS[@]}"
+    fi
+    printf 'cannot use docker or write ./model-cache without root; run this as root\n' >&2
+    exit 1
+fi
 
 EMBED_MODEL_ID="BAAI/bge-m3"
 STT_MODEL_ID="Systran/faster-whisper-medium"
@@ -121,6 +150,16 @@ ms_url() {
     printf '%s/%s/repo?Revision=master&FilePath=%s' "$MS_API" "$1" "$2"
 }
 
+# model-cache may be root-owned from an earlier container run; fall back to
+# sudo rather than failing every single file.
+ensure_dir() {
+    local dir=$1
+    [ -d "$dir" ] && return 0
+    mkdir -p "$dir" 2>/dev/null && return 0
+    say "  creating $dir with sudo (owned by root)"
+    sudo mkdir -p "$dir" && sudo chown "$(id -u):$(id -g)" "$ROOT/model-cache" "$dir"
+}
+
 probe_modelscope() {
     local wcode wsize
     read -r wcode wsize < <(
@@ -140,7 +179,7 @@ probe_modelscope() {
 ms_fetch() {
     local repo=$1 path=$2 dest=$3 tmp args
     tmp="$dest.part"
-    mkdir -p "$(dirname "$dest")"
+    ensure_dir "$(dirname "$dest")"
     if [ -s "$dest" ]; then
         say "  have    $path ($(du -h "$dest" 2>/dev/null | cut -f1))"
         return 0
@@ -219,6 +258,11 @@ else
     case "$(env_get STT_MODEL)" in
         "$CACHE_MOUNT"/*) set_env_key STT_MODEL "$STT_SHORT" ;;
     esac
+fi
+# Running through sudo would otherwise leave .env owned by root; keep it in the
+# caller's hands so the next unprivileged edit still works.
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_UID:-}" ]; then
+    chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" .env 2>/dev/null || true
 fi
 chmod 600 .env
 say ""

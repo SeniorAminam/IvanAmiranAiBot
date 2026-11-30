@@ -57,6 +57,7 @@ api یا poller ──► رضایت؟ ──► دانلود فایل از بل
 sudo bash scripts/deploy.sh          # نصب/به‌روزرسانی/ترمیم
 sudo bash scripts/deploy.sh --warm-models   # دانلود یک‌باره Whisper + bge-m3
 sudo bash scripts/deploy.sh --rollback      # بازگشت به آخرین نسخه سالم
+bash scripts/fetch_models.sh         # دانلود/ترمیم مدل‌ها (خودش با sudo ادامه می‌دهد)
 bash scripts/check_server.sh         # بررسی فقط-خواندنی سرور
 ```
 
