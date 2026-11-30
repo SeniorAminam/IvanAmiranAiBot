@@ -57,6 +57,7 @@ api یا poller ──► رضایت؟ ──► دانلود فایل از بل
 sudo bash scripts/deploy.sh          # نصب/به‌روزرسانی/ترمیم
 sudo bash scripts/deploy.sh --warm-models   # دانلود یک‌باره Whisper + bge-m3
 sudo bash scripts/deploy.sh --rollback      # بازگشت به آخرین نسخه سالم
+sudo bash scripts/deploy.sh --sync-env      # افزودن کلیدهای تازه .env.example به .env
 bash scripts/fetch_models.sh         # دانلود/ترمیم مدل‌ها (خودش با sudo ادامه می‌دهد)
 bash scripts/check_server.sh         # بررسی فقط-خواندنی سرور
 ```
@@ -67,7 +68,7 @@ bash scripts/check_server.sh         # بررسی فقط-خواندنی سرور
 
 ### متغیرهای محیطی
 
-`.env` از `.env.example` ساخته می‌شود و هرگز کامیت نمی‌شود. کلیدهای ضروری:
+`.env` از `.env.example` ساخته می‌شود و هرگز کامیت نمی‌شود. هر کلیدی که بعداً به `.env.example` اضافه شود، هر دیپلوی (و دستور `--sync-env`) آن را به `.env` اضافه می‌کند؛ مقادیری که از قبل وجود دارند هرگز بازنویسی نمی‌شوند. کلیدهای ضروری:
 
 | کلید | توضیح |
 |---|---|
@@ -84,6 +85,14 @@ bash scripts/check_server.sh         # بررسی فقط-خواندنی سرور
 | `RAG_TOP_K` / `RAG_MIN_SCORE` | تعداد شاهد و کف امتیاز معنایی |
 | `MAX_CLARIFICATIONS` / `MAX_HISTORY_TURNS` | سقف سؤال تکمیلی و تاریخچه گفتگو |
 | `MAX_AUDIO_MB` | سقف فایل صوتی (سقف بله در `getFile` برابر ۲۰MB است) |
+
+مدل‌هایی که سرویس‌های محلی استفاده می‌کنند (مدل چت روی همین سرور نیست، از `OPENAI_BASE_URL` می‌آید):
+
+| نقش | مدل | مسیر در کانتینر | حجم تقریبی |
+|---|---|---|---|
+| امبدینگ (RAG) | `BAAI/bge-m3` (۱۰۲۴ بعد، CLS pooling) | `/root/.cache/huggingface/bge-m3` | ۲.۲GB |
+| رونویسی گفتار | `Systran/faster-whisper-medium` (CTranslate2) | `/root/.cache/huggingface/faster-whisper-medium` | ۱.۵GB |
+| پاسخ‌دهی | `Iag4a/Gemma-4-26B-A4B-it` روی سرور GPU جدا | — | — |
 
 ساخت هش گذرواژه پنل:
 

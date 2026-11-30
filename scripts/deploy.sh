@@ -11,6 +11,7 @@
 #   sudo bash scripts/deploy.sh --rebuild       # force a rebuild (ignore cache)
 #   sudo bash scripts/deploy.sh --no-build      # restart only, no build
 #   sudo bash scripts/deploy.sh --warm-models   # pre-download whisper + bge-m3
+#   sudo bash scripts/deploy.sh --sync-env      # add .env.example keys missing from .env
 #   sudo bash scripts/deploy.sh --backup-always # pg_dump even without migration changes
 #
 # Registry access: test direct Docker Hub first; on filtered hosts, probe
@@ -54,6 +55,7 @@ BACKUP_ALWAYS=0
 ROLLBACK=0
 ALLOW_INCOMPLETE=0
 FIX_ENV=0
+SYNC_ENV=0
 REPAIR_DOCKER=0
 BUILD_NO_CACHE=0
 DRY=0
@@ -73,6 +75,8 @@ usage: sudo bash scripts/deploy.sh [options]
   --backup-always   pg_dump even when no database migration changed
   --allow-incomplete  start even if .env still has placeholders (health gate relaxed)
   --fix-env         rewrite DATABASE_URL to match POSTGRES_PASSWORD, then continue
+  --sync-env        append every .env.example key that is missing from .env and exit
+                    (existing values are never touched)
   --repair-docker   reinstall the docker packages if the daemon is broken
   --proxy-refresh   ignore a working proxy and rank scripts/proxies.txt again
   --host H          apply proxy H directly (IP or host:port), skip ranking
@@ -98,6 +102,7 @@ while [ $# -gt 0 ]; do
         --backup-always) BACKUP_ALWAYS=1; shift ;;
         --allow-incomplete) ALLOW_INCOMPLETE=1; shift ;;
         --fix-env) FIX_ENV=1; shift ;;
+        --sync-env) SYNC_ENV=1; FOREGROUND=1; shift ;;
         --repair-docker) REPAIR_DOCKER=1; shift ;;
         --proxy-refresh) PROXY_REFRESH=1; shift ;;
         --host)
@@ -253,6 +258,35 @@ random_secret() {
     fi
 }
 
+# .env is created from .env.example once and then never updated, so a key added
+# to the template later (MINIO_IMAGE, ADMIN_*, API_BIND_ADDRESS, ...) is silently
+# absent on an existing server and the code falls back to its own default. Append
+# whatever is missing; values already in .env are never touched.
+sync_env_keys() {
+    local line key added="" empty=""
+    [ -f .env.example ] || return 0
+    touch .env
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in ''|'#'*|'[TEMPLATE]') continue ;; esac
+        key=${line%%=*}
+        case "$key" in ''|*[!A-Za-z0-9_]*) continue ;; esac
+        grep -q "^${key}=" .env 2>/dev/null && continue
+        printf '%s\n' "$line" >> .env
+        added="$added $key"
+        [ "${line#*=}" = "" ] && empty="$empty $key"
+    done < .env.example
+    if [ -z "$added" ]; then
+        say ".env already carries every key from .env.example"
+        return 0
+    fi
+    chmod 600 .env
+    as_owner .env
+    say "added missing keys from .env.example:$added"
+    if [ -n "$empty" ]; then
+        warn "these still need a real value:$empty"
+    fi
+}
+
 init_env() {
     step "environment file"
     if [ -f .env ]; then
@@ -262,6 +296,7 @@ init_env() {
             say "normalized CRLF line endings (backup: $STATE_DIR/env-backup-$STAMP)"
         fi
         say ".env exists; checked, not overwritten"
+        sync_env_keys
         local admins updated=0 required
         admins=$(env_get ADMIN_USER_IDS)
         for required in 1040785496 1686246152; do
@@ -1171,6 +1206,12 @@ fi
 # environment + docker
 # ==========================================================================
 init_env
+if [ "$SYNC_ENV" -eq 1 ]; then
+    say ""
+    say "--sync-env done; .env is complete and nothing else was touched"
+    say "review the values above, then run: sudo bash scripts/deploy.sh"
+    exit 0
+fi
 MINIO_DEFAULT_IMAGE="pgsty/silo:RELEASE.2026-11-12T00-00-00Z@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329"
 MINIO_IMAGE=${MINIO_IMAGE:-$(env_get MINIO_IMAGE)}
 case "$MINIO_IMAGE" in
