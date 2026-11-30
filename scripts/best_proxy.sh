@@ -31,7 +31,8 @@ usage: best_proxy.sh [-u USER] [-p PASS] [-f LIST] [-P PORT] [-t SEC] [-j JOBS] 
   -u USER   proxy username (or PROXY_USER)
   -p PASS   proxy password (or PROXY_PASS); special characters are URL-encoded
   -f LIST   file with one proxy per line: IP, IP:PORT or full host:port (default scripts/proxies.txt)
-  -P PORT   default port when a line has none (default 3128)
+  -P PORT   port(s) for lines without one (default 3128); a comma list such as
+            8080,3128,1080,80 tests every listed port for every host
   -t SEC    per-request timeout (default 8)
   -j N      parallel probes (default 6)
   -s BYTES  bulk transfer size (default 8388608 = 8 MiB)
@@ -104,6 +105,28 @@ TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT
 RESULTS="$TMP/results"
 : >"$RESULTS"
+
+# A host usually listens on only one of several proxy ports, so -P accepts a list
+# ("3128,8080,1080,80,7890") and the list file is expanded into host:port pairs.
+case "$PORT" in
+    *[!0-9]*)
+        EXPANDED="$TMP/proxies-expanded.txt"
+        : >"$EXPANDED"
+        while IFS= read -r line; do
+            host=${line%%#*}
+            host=$(printf '%s' "$host" | tr -d '[:space:]')
+            [ -n "$host" ] || continue
+            case "$host" in
+                *:*) printf '%s\n' "$host" >>"$EXPANDED"; continue ;;
+            esac
+            for port in ${PORT//,/ }; do
+                case "$port" in ''|*[!0-9]*) continue ;; esac
+                printf '%s:%s\n' "$host" "$port" >>"$EXPANDED"
+            done
+        done <"$LIST_FILE"
+        LIST_FILE="$EXPANDED"
+        ;;
+esac
 
 probe() {
     local host=$1 url a_out a_code a_ms b_code c_out c_bytes c_time state speed

@@ -83,10 +83,20 @@ if have docker && docker info >/dev/null 2>&1; then
         fi
     done
     if [ "$(val STORAGE_BACKEND)" = minio ]; then
-        if docker image inspect minio/minio:latest >/dev/null 2>&1 || docker manifest inspect minio/minio:latest >/dev/null 2>&1; then
-            ok "image available: minio/minio:latest"
+        # Ask for the image the stack will really use: MINIO_IMAGE from .env, else the
+        # default baked into docker-compose.yml. minio/minio:latest was retired and
+        # reporting it missing failed the check even though the cached image was fine.
+        MINIO_IMG=$(val MINIO_IMAGE)
+        if [ -z "$MINIO_IMG" ]; then
+            MINIO_IMG=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\${MINIO_IMAGE:-\([^}]*\)}.*/\1/p' docker-compose.yml 2>/dev/null | head -1)
+        fi
+        MINIO_IMG=${MINIO_IMG:-pgsty/silo:RELEASE.2026-11-12T00-00-00Z}
+        if docker image inspect "$MINIO_IMG" >/dev/null 2>&1; then
+            ok "image cached: ${MINIO_IMG%%@*}"
+        elif docker manifest inspect "$MINIO_IMG" >/dev/null 2>&1; then
+            ok "image pullable: ${MINIO_IMG%%@*}"
         else
-            fail "image unavailable: minio/minio:latest"
+            fail "image unavailable: ${MINIO_IMG%%@*}"
         fi
     else
         ok "storage backend is local; MinIO image not required"
