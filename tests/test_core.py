@@ -19,6 +19,8 @@ from app.ai.openai_compatible import parse_completion
 from app.ai.prompts import ABSTENTION
 from app.audio.text import make_versions
 from app.dataset.builder import _record, _split
+from app.knowledge.service import ask_clarification
+from app.models import ExperienceStatus
 from app.messaging.bale import BaleMessenger
 from app.messaging.base import MessageKind
 from app.rag import answerer
@@ -389,6 +391,39 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(enqueue.call_args.args[1:3], ("transcribe", str(media.id)))
         self.assertEqual(enqueue.call_args.kwargs["queue_name"], "audio")
         self.assertIn("transcribe-job", messenger.sent[0])
+
+    def test_clarification_sequence_counts_rows_without_len_on_scalars(self):
+        """A ScalarResult has no __len__; len() on it killed every analyze job that
+        needed a follow-up question, so the expert only ever saw 'analysis failed'."""
+
+        class ScalarResultLike:
+            def __len__(self):
+                raise TypeError("object of type 'ScalarResult' has no len()")
+
+        class FakeSession:
+            def __init__(self, existing: int):
+                self.existing = existing
+                self.added = []
+
+            def execute(self, *_args, **_kwargs):
+                return SimpleNamespace(scalars=lambda: ScalarResultLike())
+
+            def scalar(self, *_args, **_kwargs):
+                return self.existing
+
+            def add(self, obj):
+                self.added.append(obj)
+
+            def commit(self):
+                pass
+
+        exp = SimpleNamespace(id=uuid.uuid4(), needs_clarification=False, status=None)
+        db = FakeSession(2)
+        item = ask_clarification(db, exp, "ودیعه را چه زمانی می‌گیرید؟")
+        self.assertEqual(item.seq, 3)
+        self.assertEqual([c.question for c in db.added], ["ودیعه را چه زمانی می‌گیرید؟"])
+        self.assertTrue(exp.needs_clarification)
+        self.assertEqual(exp.status, ExperienceStatus.needs_clarification)
 
     def test_no_evidence_is_never_answered_by_model(self):
         class Exploding:

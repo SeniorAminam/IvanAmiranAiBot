@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from ..ai.base import Embedder
@@ -97,7 +97,11 @@ def create_experience(
 
 
 def ask_clarification(db: Session, exp: Experience, question: str) -> Clarification:
-    seq = len(db.execute(select(Clarification).where(Clarification.experience_id == exp.id)).scalars()) + 1
+    # A ScalarResult has no __len__, so counting rows in SQL is the only safe way.
+    seq = int(db.scalar(
+        select(func.count()).select_from(Clarification)
+        .where(Clarification.experience_id == exp.id)
+    ) or 0) + 1
     item = Clarification(experience_id=exp.id, question=question, seq=seq)
     db.add(item)
     exp.needs_clarification = True
