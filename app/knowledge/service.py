@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..ai.base import Embedder
 from ..ai.extraction import Extraction
+from ..config import Settings
 from ..models import (
     AuditLog, Category, Clarification, Experience, ExperienceRelation, ExperienceStatus,
     ExperienceVersion, KnowledgeChunk, MediaFile, RelationKind, Role, Transcript, User,

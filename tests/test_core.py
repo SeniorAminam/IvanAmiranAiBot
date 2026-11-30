@@ -371,7 +371,7 @@ class CoreTests(unittest.TestCase):
         messenger = FakeMessenger()
         msg = SimpleNamespace(
             sender_id="bale-user", file_size=len(payload), file_id="file-1",
-            kind="voice", mime_type="audio/ogg", message_id="message-1",
+            kind=MessageKind.voice, mime_type="audio/ogg", message_id="message-1",
             duration_sec=1,
         )
         user = SimpleNamespace(id=expert_id, bale_user_id="bale-user")

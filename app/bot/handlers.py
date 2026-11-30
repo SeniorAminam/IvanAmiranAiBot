@@ -240,7 +240,11 @@ def _handle_consent(db: Session, messenger: MessagingPort, user, text: str) -> N
         return
     grant_consent(db, user, kind, granted)
     log_event(logger, "consent.updated", user_id=str(user.id), kind=kind.value, granted=granted)
-    _send(messenger, user.bale_user_id, "تنظیمات حریم خصوصی بهروزرسانی شد.")
+    message = "تنظیمات حریم خصوصی به‌روزرسانی شد."
+    if granted and kind == ConsentKind.knowledge_storage:
+        # Keep the pending step so the next message is recorded without a retry.
+        message += "\nحالا متن یا ویس تجربه‌تان را بفرستید."
+    _send(messenger, user.bale_user_id, message)
 
 
 def _ingest_audio(db: Session, msg: IncomingMessage, user, messenger: MessagingPort,

@@ -38,6 +38,10 @@ class Settings:
     admin_user_ids: frozenset[str] = field(default_factory=lambda: frozenset(
         value.strip() for value in os.getenv("ADMIN_USER_IDS", "").split(",") if value.strip()
     ))
+    # Manager web panel (/admin): password hash and session signing secret.
+    admin_password_hash: str = field(default_factory=lambda: os.getenv("ADMIN_PASSWORD_HASH", ""))
+    admin_session_secret: str = field(default_factory=lambda: os.getenv("ADMIN_SESSION_SECRET", ""))
+    admin_session_ttl_sec: int = field(default_factory=lambda: _int("ADMIN_SESSION_TTL_SEC", 43200))
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO").upper())
 
     # Storage
@@ -91,4 +95,8 @@ class Settings:
             missing.append("BALE_TOKEN (ingress only; API/health still start)")
         if self.messaging_adapter == "bale" and not _configured(self.bale_api_base):
             missing.append("BALE_API_BASE (see README.md)")
+        # Approvals are the only path into searchable knowledge, so this is required.
+        # The /admin web credentials stay optional: the bot panel works without them.
+        if not self.admin_user_ids:
+            missing.append("ADMIN_USER_IDS (nobody could approve knowledge)")
         return missing

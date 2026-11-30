@@ -82,6 +82,19 @@ def save_text_media(db: Session, expert: User, text: str) -> MediaFile:
     return media
 
 
+def _notify_failure(db: Session, media_id: str, message: str) -> None:
+    """Best-effort notice to the expert; a failed send must not mask the job error."""
+    try:
+        media = db.get(MediaFile, UUID(str(media_id)))
+        expert = db.get(User, media.expert_id) if media else None
+        if expert is None:
+            return
+        get_messenger().send_text(expert.bale_user_id, message)
+    except Exception as exc:
+        log_event(logger, "pipeline.notify_failed", level=logging.WARNING,
+                  media_id=str(media_id), error=safe_error(exc))
+
+
 def transcribe_media(media_id: str) -> None:
     settings = Settings()
     db = get_session_factory()()
@@ -147,6 +160,7 @@ def transcribe_media(media_id: str) -> None:
                   stage=stage, duration_ms=round((perf_counter() - started) * 1000, 1),
                   error=safe_error(exc))
         _mark(db, job_id, "failed", safe_error(exc))
+        _notify_failure(db, media_id, "تبدیل ویس ناموفق بود. لطفاً دوباره ارسال کنید؛ اگر تکرار شد به مدیر اطلاع دهید.")
         raise
     finally:
         db.close()
@@ -273,6 +287,7 @@ def analyze_media(media_id: str) -> None:
                   stage=stage, duration_ms=round((perf_counter() - started) * 1000, 1),
                   error=safe_error(exc))
         _mark(db, job_id, "failed", safe_error(exc))
+        _notify_failure(db, media_id, "تحلیل تجربه ناموفق بود. لطفاً دوباره ارسال کنید؛ اگر تکرار شد به مدیر اطلاع دهید.")
         raise
     finally:
         db.close()

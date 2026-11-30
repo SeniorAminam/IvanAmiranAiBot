@@ -58,6 +58,15 @@ def _record(exp: Experience) -> tuple[dict, str]:
     return record, pii_scan_text
 
 
+def _chat_record(item: dict) -> dict:
+    """Unsloth-ready chat sample: the Gemma chat template is applied at training time."""
+    user = item["instruction"]
+    if item.get("input"):
+        user = f"{user}\n{item['input']}"
+    return {"messages": [{"role": "user", "content": user},
+                         {"role": "assistant", "content": item["output"]}]}
+
+
 def _split(source_id: str) -> str:
     bucket = int.from_bytes(hashlib.sha256(source_id.encode()).digest()[:4], "big") % 100
     return "train" if bucket < 80 else "validation" if bucket < 90 else "test"
@@ -106,6 +115,10 @@ def build_dataset(db: Session, settings: Settings | None = None,
             for item in rows:
                 fh.write(json.dumps({k: v for k, v in item.items() if k != "split"},
                                     ensure_ascii=False) + "\n")
+        # Same split, chat/messages format: what Unsloth expects for Gemma.
+        with (root / f"{name}.chat.jsonl").open("w", encoding="utf-8") as fh:
+            for item in rows:
+                fh.write(json.dumps(_chat_record(item), ensure_ascii=False) + "\n")
     with (root / "knowledge.jsonl").open("w", encoding="utf-8") as fh:
         for item in records:
             fh.write(json.dumps(item, ensure_ascii=False) + "\n")
@@ -116,7 +129,7 @@ def build_dataset(db: Session, settings: Settings | None = None,
     metadata = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "run_id": str(run.id),
-        "model_format": "gemma-chat-jsonl",
+        "model_format": "unsloth: {split}.chat.jsonl (messages) + {split}.jsonl (alpaca)",
         "counts": dict(counts),
         "total": len(records),
         "split_policy": "sha256(source_id) bucket; no source appears in two splits",

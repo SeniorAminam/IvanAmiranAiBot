@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from .admin.routes import router as admin_router
 from .bot.handlers import handle_message
 from .config import Settings
 from .db import get_engine, get_session_factory, init_schema
@@ -35,6 +36,8 @@ app = FastAPI(
     title="IVAN KNOWLEDGE", lifespan=lifespan,
     docs_url=None, redoc_url=None, openapi_url=None,
 )
+# Manager panel: server-rendered HTML with a signed-cookie login.
+app.include_router(admin_router)
 
 
 @app.exception_handler(HTTPException)

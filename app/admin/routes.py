@@ -231,6 +231,7 @@ def add_relation(a_id: uuid.UUID = Form(...), b_id: uuid.UUID = Form(...),
 
 DATASET_FILES = (
     "knowledge.jsonl", "train.jsonl", "validation.jsonl", "test.jsonl",
+    "train.chat.jsonl", "validation.chat.jsonl", "test.chat.jsonl",
     "dataset_metadata.json", "dataset_quality_report.json", "dataset_sources.jsonl",
 )
 
