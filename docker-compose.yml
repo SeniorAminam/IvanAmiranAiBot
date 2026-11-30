@@ -1,0 +1,118 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  postgres:
+    logging: *default-logging
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ivan
+      POSTGRES_USER: ivan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ivan -d ivan"]
+      interval: 10s
+      retries: 10
+
+  redis:
+    logging: *default-logging
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      retries: 10
+
+  minio:
+    logging: *default-logging
+    image: ${MINIO_IMAGE:-pgsty/silo:RELEASE.2026-11-12T00-00-00Z@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329}
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-change_me}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-change_me_change_me}
+    volumes:
+      - audiodata:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 15s
+      retries: 10
+
+  api:
+    logging: *default-logging
+    environment:
+      LOG_SERVICE: api
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    build:
+      context: .
+      args:
+        APT_MIRROR: ${APT_MIRROR:-http://deb.debian.org/debian}
+        APT_SECURITY_MIRROR: ${APT_SECURITY_MIRROR:-http://deb.debian.org/debian-security}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    env_file: .env
+    ports:
+      - "${API_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    volumes:
+      - ./var:/app/var
+      - ./model-cache:/root/.cache/huggingface
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+
+  worker:
+    logging: *default-logging
+    environment:
+      LOG_SERVICE: worker
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    build:
+      context: .
+      args:
+        APT_MIRROR: ${APT_MIRROR:-http://deb.debian.org/debian}
+        APT_SECURITY_MIRROR: ${APT_SECURITY_MIRROR:-http://deb.debian.org/debian-security}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    command: python worker.py
+    env_file: .env
+    volumes:
+      - ./var:/app/var
+      - ./model-cache:/root/.cache/huggingface
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+    # Uncomment on the GPU host (requires NVIDIA Container Toolkit):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+
+  poller:
+    logging: *default-logging
+    environment:
+      LOG_SERVICE: poller
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    build:
+      context: .
+      args:
+        APT_MIRROR: ${APT_MIRROR:-http://deb.debian.org/debian}
+        APT_SECURITY_MIRROR: ${APT_SECURITY_MIRROR:-http://deb.debian.org/debian-security}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    command: python -m app.bot.poller
+    env_file: .env
+    volumes:
+      - ./model-cache:/root/.cache/huggingface
+    depends_on:
+      api: {condition: service_started}
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  audiodata:

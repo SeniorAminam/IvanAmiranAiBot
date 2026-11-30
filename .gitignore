@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+var/
+model-cache/
+.pytest_cache/
+*.log
+logs/
+.deploy/
+backups/

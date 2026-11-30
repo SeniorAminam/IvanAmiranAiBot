@@ -1,0 +1,20 @@
+# Never bake secrets, runtime data or model weights into the image.
+.env
+.env.*
+!.env.example
+.venv
+.deploy
+.git
+.gitignore
+docker-compose.yml
+logs
+backups
+var
+model-cache
+__pycache__
+*.pyc
+.pytest_cache
+tests
+scripts
+README.md
+*.zip
