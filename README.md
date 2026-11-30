@@ -76,6 +76,7 @@ bash scripts/check_server.sh         # بررسی فقط-خواندنی سرور
 | `OPENAI_BASE_URL` / `OPENAI_MODEL` / `OPENAI_API_KEY` | سرور Gemma 4 سازگار با OpenAI |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIM` | پیش‌فرض `BAAI/bge-m3` / `1024` (باید هم‌خوان باشد) |
 | `STT_MODEL` / `STT_DEVICE` / `STT_COMPUTE_TYPE` | Whisper؛ روی CPU `small`/`medium` با `int8` واقع‌بینانه‌تر است |
+| `HF_ENDPOINT` / `HF_HUB_DISABLE_XET` | آینه دانلود مدل. روی سرورهای ایران `huggingface.co` باز است ولی CDN فایل‌ها نه؛ `bash scripts/fetch_models.sh` خودش آینه سالم را پیدا و مدل‌ها را در `./model-cache` می‌نشاند |
 | `STORAGE_BACKEND` / `MINIO_*` | `minio` (پیش‌فرض تولید) یا `local` |
 | `ADMIN_USER_IDS` | شناسه عددی مدیران بله؛ **بدون آن هیچ دانشی تأیید نمی‌شود** |
 | `ADMIN_PASSWORD_HASH` / `ADMIN_SESSION_SECRET` | ورود پنل وب `/admin` |

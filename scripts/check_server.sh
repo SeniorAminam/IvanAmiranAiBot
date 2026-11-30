@@ -119,6 +119,7 @@ if [ -f .env ]; then
     MISSING=""
     while IFS= read -r LINE; do
         KEY=${LINE%%=*}
+        case "$LINE" in *=*) ;; *) continue ;; esac
         case "$KEY" in ''|\#*) continue ;; esac
         if ! grep -q "^${KEY}=" .env; then MISSING="$MISSING $KEY"; fi
     done < .env.example
@@ -144,6 +145,30 @@ if [ -f .env ]; then
     if [ "$STT" = cuda ] && ! have nvidia-smi; then fail "STT_DEVICE=cuda but no nvidia-smi"; else ok "STT settings: $STT / $CT"; fi
 else
     fail ".env missing"
+fi
+
+# --- Model cache and its download endpoint ---
+# huggingface.co resolves here but the file CDN is filtered, so a lazy download
+# stalls for minutes and the first embedding/STT load fails. Keep this visible.
+if [ -d model-cache/hub ]; then
+    REPOS=$(find model-cache/hub -maxdepth 1 -name 'models--*' 2>/dev/null | wc -l | tr -dc '0-9')
+    if [ "${REPOS:-0}" -gt 0 ]; then
+        ok "model cache: $(du -sh model-cache 2>/dev/null | cut -f1), ${REPOS} repo(s)"
+    else
+        warn "model-cache/hub is empty; pre-warm with: bash scripts/fetch_models.sh"
+    fi
+    INC=$(find model-cache -name '*.incomplete' 2>/dev/null | wc -l | tr -dc '0-9')
+    if [ "${INC:-0}" -gt 0 ]; then warn "${INC} incomplete model download(s); run: bash scripts/fetch_models.sh"; fi
+else
+    warn "no model cache yet (first use downloads); pre-warm with: bash scripts/fetch_models.sh"
+fi
+
+HF=$(val HF_ENDPOINT)
+if [ -z "$HF" ]; then
+    warn "HF_ENDPOINT unset; model downloads will stall — run: bash scripts/fetch_models.sh"
+elif have curl; then
+    CODE=$(curl -sIL -m 8 -o /dev/null -w '%{http_code}' "$HF/BAAI/bge-m3/resolve/main/config.json" 2>/dev/null || true)
+    if [ "$CODE" = 200 ]; then ok "model mirror answers: $HF"; else warn "model mirror $HF returned ${CODE:-timeout}"; fi
 fi
 
 # --- Filesystem permissions and port ---

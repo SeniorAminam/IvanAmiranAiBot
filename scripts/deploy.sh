@@ -1483,6 +1483,7 @@ PY
         say "models downloaded into ./model-cache"
     else
         warn "model warm-up failed; models will download on first use (the deploy itself is healthy)"
+        say "fix the download endpoint and warm the cache: bash scripts/fetch_models.sh"
     fi
 fi
 
