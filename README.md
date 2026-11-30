@@ -74,9 +74,9 @@ bash scripts/check_server.sh         # بررسی فقط-خواندنی سرور
 | `BALE_API_BASE` | پیش‌فرض `https://tapi.bale.ai` |
 | `BALE_WEBHOOK_SECRET` | خالی = حالت poller؛ پرشده = حالت webhook |
 | `OPENAI_BASE_URL` / `OPENAI_MODEL` / `OPENAI_API_KEY` | سرور Gemma 4 سازگار با OpenAI |
-| `EMBEDDING_MODEL` / `EMBEDDING_DIM` | پیش‌فرض `BAAI/bge-m3` / `1024` (باید هم‌خوان باشد) |
+| `EMBEDDING_MODEL` / `EMBEDDING_DIM` | پیش‌فرض `BAAI/bge-m3` / `1024` (باید هم‌خوان باشد). اگر اسکریپت مدل را از ModelScope بیاورد، مقدارش مسیر محلی `/root/.cache/huggingface/bge-m3` می‌شود |
 | `STT_MODEL` / `STT_DEVICE` / `STT_COMPUTE_TYPE` | Whisper؛ روی CPU `small`/`medium` با `int8` واقع‌بینانه‌تر است |
-| `HF_ENDPOINT` / `HF_HUB_DISABLE_XET` | آینه دانلود مدل. روی سرورهای ایران `huggingface.co` باز است ولی CDN فایل‌ها نه؛ `bash scripts/fetch_models.sh` خودش آینه سالم را پیدا و مدل‌ها را در `./model-cache` می‌نشاند |
+| `HF_ENDPOINT` / `HF_HUB_DISABLE_XET` | آینه دانلود مدل. روی سرورهای ایران `huggingface.co` باز است ولی CDN فایل‌ها نه؛ `bash scripts/fetch_models.sh` اول آینه‌های HF را با دانلود واقعی وزنه تست می‌کند و اگر هیچ‌کدام جواب نداد، همان فایل‌ها را از `modelscope.cn` در `./model-cache` می‌نشاند و `EMBEDDING_MODEL`/`STT_MODEL` را به مسیر محلی تغییر می‌دهد |
 | `STORAGE_BACKEND` / `MINIO_*` | `minio` (پیش‌فرض تولید) یا `local` |
 | `ADMIN_USER_IDS` | شناسه عددی مدیران بله؛ **بدون آن هیچ دانشی تأیید نمی‌شود** |
 | `ADMIN_PASSWORD_HASH` / `ADMIN_SESSION_SECRET` | ورود پنل وب `/admin` |

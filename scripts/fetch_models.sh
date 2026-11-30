@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
-# Download the embedding and STT models into ./model-cache through whichever
-# HuggingFace endpoint actually answers from this host.
+# Put the embedding and STT models on disk, so the containers never download
+# at request time.
 #
-# huggingface.co resolves here but its CDN/Xet file hosts are filtered, so the
-# lazy download inside the containers stalls for minutes and fails with
-# "Can't load the model". Pointing HF_ENDPOINT at a mirror fixes that.
+# On this network huggingface.co answers but its file CDN (cdn-lfs*.hf.co and
+# the Xet bridge) is filtered: metadata arrives, weights do not — the lazy
+# download inside the containers stalls for five minutes and then dies with
+# "Can't load the model". Two ways out, tried in this order:
 #
-#   scripts/fetch_models.sh            probe, persist the mirror, download models
-#   scripts/fetch_models.sh --check    probe only, print the winner
-#   scripts/fetch_models.sh --no-pull  skip downloading, just fix the endpoint
+#   1. an HF-compatible mirror that serves the weight files too
+#      -> HF_ENDPOINT=<mirror> in .env, models keep their repo ids;
+#   2. the ModelScope copy of the same weights, fetched file by file into
+#      ./model-cache and referenced by path
+#      -> EMBEDDING_MODEL/STT_MODEL become /root/.cache/huggingface/... paths.
 #
-# Exit status: 0 on success, 1 when no endpoint answers.
+#   scripts/fetch_models.sh                      probe, persist, download, restart
+#   scripts/fetch_models.sh --check              probe only
+#   scripts/fetch_models.sh --no-pull            probe + persist, no download
+#   scripts/fetch_models.sh --source modelscope  skip the HF probe
+#
+# Exit status: 0 on success, 1 when nothing works or a model will not load.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,31 +26,71 @@ cd "$ROOT"
 
 CHECK_ONLY=0
 NO_PULL=0
-for arg in "$@"; do
-    case "$arg" in
+SOURCE=auto
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --check)   CHECK_ONLY=1 ;;
         --no-pull) NO_PULL=1 ;;
-        -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) printf 'unknown argument: %s\n' "$arg" >&2; exit 1 ;;
+        --source)
+            shift || { printf 'option --source needs a value\n' >&2; exit 1; }
+            case "${1:-}" in
+                hf|modelscope|auto) SOURCE=$1 ;;
+                *) printf 'unknown source: %s (use hf, modelscope or auto)\n' "${1:-}" >&2; exit 1 ;;
+            esac
+            ;;
+        -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) printf 'unknown argument: %s\n' "$1" >&2; exit 1 ;;
     esac
+    shift
 done
 
-# A small file that exists in the embedding repo we actually use.
-PROBE_PATH="BAAI/bge-m3/resolve/main/config.json"
-WEIGHT_PATH="BAAI/bge-m3/resolve/main/pytorch_model.bin"
-CANDIDATES=(
+EMBED_MODEL_ID="BAAI/bge-m3"
+STT_MODEL_ID="Systran/faster-whisper-medium"
+STT_SHORT="medium"
+# Where ./model-cache is mounted inside api/worker/poller (docker-compose.yml).
+CACHE_MOUNT="/root/.cache/huggingface"
+EMBED_HOST_DIR="$ROOT/model-cache/bge-m3"
+STT_HOST_DIR="$ROOT/model-cache/faster-whisper-medium"
+
+# What SentenceTransformer needs to build the bge-m3 pipeline. The ColBERT and
+# sparse heads (colbert_linear.pt, sparse_linear.pt) and the onnx/ export are
+# only used by other retrieval modes, so they are not downloaded.
+EMBED_FILES=(
+    "config.json"
+    "config_sentence_transformers.json"
+    "sentence_bert_config.json"
+    "modules.json"
+    "tokenizer.json"
+    "tokenizer_config.json"
+    "special_tokens_map.json"
+    "sentencepiece.bpe.model"
+    "1_Pooling/config.json"
+    "pytorch_model.bin"
+)
+# faster-whisper (ctranslate2) model directory.
+STT_FILES=("config.json" "model.bin" "tokenizer.json" "vocabulary.txt")
+
+PROBE_PATH="$EMBED_MODEL_ID/resolve/main/config.json"
+WEIGHT_PATH="$EMBED_MODEL_ID/resolve/main/pytorch_model.bin"
+HF_CANDIDATES=(
     "https://mirror.rasanegaar.com/hf"
     "https://hf-mirror.com"
     "https://aifasthub.com"
     "https://huggingface.co"
 )
+MS_API="https://modelscope.cn/api/v1/models"
 
 say() { printf '%s\n' "$*"; }
 
-# A mirror is only usable when the metadata file AND a chunk of the real weight
-# file arrive: the CDN that serves weights is filtered separately from the API
-# that serves metadata, and that split is exactly what breaks the lazy download.
-probe() {
+env_get() {
+    [ -f .env ] || return 0
+    sed -n "s/^$1=//p" .env | tail -1 | tr -d '\r' || true
+}
+
+# A mirror counts only when the metadata file AND a chunk of the real weight
+# file arrive: the API and the CDN that serves weights are filtered separately,
+# and that split is exactly what breaks the lazy download.
+probe_hf() {
     local endpoint=$1 head code size secs wcode wsize
     head=$(curl -sIL -m 20 -o /dev/null -w '%{http_code}' "$endpoint/$PROBE_PATH" 2>/dev/null || true)
     read -r code size secs < <(
@@ -63,37 +111,50 @@ probe() {
         "$endpoint" "$code" "$size" "$wcode" "$wsize"
     case "$wcode" in
         206|200) [ "${wsize:-0}" -gt 1000000 ] && { printf 'yes\n'; return 0; } ;;
-        404|416) printf 'yes (range unsupported)\n'; return 0 ;;  # config is enough
+        404|416) printf 'yes (range unsupported)\n'; return 0 ;;
     esac
     printf 'no\n'
     return 1
 }
 
-say "probing HuggingFace endpoints (metadata + 8MB of weights)"
-CHOSEN=""
-for endpoint in "${CANDIDATES[@]}"; do
-    if probe "$endpoint"; then
-        CHOSEN=$endpoint
-        break
+ms_url() {
+    printf '%s/%s/repo?Revision=master&FilePath=%s' "$MS_API" "$1" "$2"
+}
+
+probe_modelscope() {
+    local wcode wsize
+    read -r wcode wsize < <(
+        curl -sL -m 60 -r 0-1048575 -o /dev/null -w '%{http_code} %{size_download}' \
+            "$(ms_url "$EMBED_MODEL_ID" pytorch_model.bin)" 2>/dev/null || echo '000 0'
+    )
+    printf '  %-38s weights=%s %sB -> ' "modelscope.cn" "${wcode:-000}" "${wsize:-0}"
+    case "${wcode:-000}" in
+        200|206) [ "${wsize:-0}" -gt 1000000 ] && { printf 'yes\n'; return 0; } ;;
+    esac
+    printf 'no\n'
+    return 1
+}
+
+# Download one file of a ModelScope repo. Partial transfers are kept as *.part
+# and resumed, so a dropped connection does not restart a 2GB file.
+ms_fetch() {
+    local repo=$1 path=$2 dest=$3 tmp args
+    tmp="$dest.part"
+    mkdir -p "$(dirname "$dest")"
+    if [ -s "$dest" ]; then
+        say "  have    $path ($(du -h "$dest" 2>/dev/null | cut -f1))"
+        return 0
     fi
-done
-
-if [ -z "$CHOSEN" ]; then
-    say ""
-    say "no endpoint answered with a real file."
-    say "pick a mirror yourself and export HF_ENDPOINT=<url>, then re-run."
-    exit 1
-fi
-say ""
-say "usable endpoint: $CHOSEN"
-
-# The Xet transfer host is filtered separately; force plain HTTP downloads.
-XET_FLAG=1
-
-if [ "$CHECK_ONLY" -eq 1 ]; then
-    say "check only: would write HF_ENDPOINT=$CHOSEN and HF_HUB_DISABLE_XET=$XET_FLAG"
-    exit 0
-fi
+    say "  get     $path"
+    args=(-fL --connect-timeout 20 --retry 5 --retry-delay 3 --retry-all-errors
+          --speed-limit 2048 --speed-time 300 -o "$tmp" -w '  ...     %{size_download} bytes in %{time_total}s\n')
+    if [ -s "$tmp" ]; then args+=(-C -); fi
+    if ! curl "${args[@]}" "$(ms_url "$repo" "$path")"; then
+        say "  FAILED  $path (partial kept, re-run to resume)"
+        return 1
+    fi
+    mv -f "$tmp" "$dest"
+}
 
 set_env_key() {
     local key=$1 value=$2
@@ -104,47 +165,144 @@ set_env_key() {
         printf '%s=%s\n' "$key" "$value" >> .env
     fi
 }
-set_env_key HF_ENDPOINT "$CHOSEN"
-set_env_key HF_HUB_DISABLE_XET "$XET_FLAG"
+
+# Xet transfers go to a separate filtered host; force plain HTTP downloads.
+XET_FLAG=1
+CHOSEN=""
+USE_MS=0
+
+say "probing model sources (metadata + 8MB of weights)"
+if [ "$SOURCE" != "modelscope" ]; then
+    for endpoint in "${HF_CANDIDATES[@]}"; do
+        if probe_hf "$endpoint"; then CHOSEN=$endpoint; break; fi
+    done
+fi
+if [ -z "$CHOSEN" ] && [ "$SOURCE" != "hf" ]; then
+    if probe_modelscope; then USE_MS=1; fi
+fi
+
+if [ -z "$CHOSEN" ] && [ "$USE_MS" -eq 0 ]; then
+    say ""
+    say "no source delivered a real weight file."
+    say "try a specific mirror: HF_ENDPOINT=<url> bash scripts/fetch_models.sh --no-pull"
+    exit 1
+fi
+say ""
+
+if [ "$USE_MS" -eq 1 ]; then
+    say "source: ModelScope (files are downloaded into ./model-cache)"
+    say "  embedding: $EMBED_MODEL_ID -> $EMBED_HOST_DIR"
+    say "  stt:       $STT_MODEL_ID -> $STT_HOST_DIR"
+else
+    say "source: HF-compatible mirror $CHOSEN"
+fi
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+    if [ "$USE_MS" -eq 1 ]; then
+        say "check only: would download both models and point EMBEDDING_MODEL/STT_MODEL at ./model-cache"
+    else
+        say "check only: would write HF_ENDPOINT=$CHOSEN and HF_HUB_DISABLE_XET=$XET_FLAG"
+    fi
+    exit 0
+fi
+
+if [ "$USE_MS" -eq 1 ]; then
+    set_env_key EMBEDDING_MODEL "$CACHE_MOUNT/bge-m3"
+    set_env_key STT_MODEL "$CACHE_MOUNT/faster-whisper-medium"
+else
+    set_env_key HF_ENDPOINT "$CHOSEN"
+    set_env_key HF_HUB_DISABLE_XET "$XET_FLAG"
+    # A previous run may have pinned local paths; put the repo ids back.
+    case "$(env_get EMBEDDING_MODEL)" in
+        "$CACHE_MOUNT"/*) set_env_key EMBEDDING_MODEL "$EMBED_MODEL_ID" ;;
+    esac
+    case "$(env_get STT_MODEL)" in
+        "$CACHE_MOUNT"/*) set_env_key STT_MODEL "$STT_SHORT" ;;
+    esac
+fi
 chmod 600 .env
-say "wrote HF_ENDPOINT and HF_HUB_DISABLE_XET to .env"
+say ""
+say "updated .env (EMBEDDING_MODEL=$(env_get EMBEDDING_MODEL), STT_MODEL=$(env_get STT_MODEL))"
 
 if [ "$NO_PULL" -eq 1 ]; then
-    say "skipping the download (--no-pull); models will still download on first use"
+    say "skipping the download (--no-pull)"
 else
     say ""
-    say "downloading the embedding and STT models into ./model-cache"
-    say "(this is a one-off: a few GB, and the stack reuses the cache afterwards)"
-    # Download before recreating, so only one process writes the cache.
-    docker compose run --rm --no-deps -T \
-        -e "HF_ENDPOINT=$CHOSEN" \
-        -e "HF_HUB_DISABLE_XET=$XET_FLAG" \
-        worker python - <<'PY'
-import os
+    if [ "$USE_MS" -eq 1 ]; then
+        say "downloading model files (a one-off; a few GB, the stack reuses the cache)"
+        FAILED=0
+        for file in "${EMBED_FILES[@]}"; do
+            ms_fetch "$EMBED_MODEL_ID" "$file" "$EMBED_HOST_DIR/$file" || FAILED=1
+        done
+        for file in "${STT_FILES[@]}"; do
+            ms_fetch "$STT_MODEL_ID" "$file" "$STT_HOST_DIR/$file" || FAILED=1
+        done
+        if [ "$FAILED" -ne 0 ]; then
+            say ""
+            say "some files did not arrive; re-run this script to resume."
+            exit 1
+        fi
+        # Blobs left behind by the failed HuggingFace attempts; the whole set is
+        # local now, so drop them instead of leaving the cache check complaining.
+        find model-cache -name '*.incomplete' -delete 2>/dev/null || true
+    else
+        say "downloading the embedding and STT models through $CHOSEN"
+        # Download before recreating, so only one process writes the cache.
+        docker compose run --rm --no-deps -T worker python - <<'PY'
 from app.config import Settings
 
 settings = Settings()
-print(f"endpoint: {os.environ.get('HF_ENDPOINT')}", flush=True)
-
 print(f"embedding model: {settings.embedding_model}", flush=True)
 from sentence_transformers import SentenceTransformer
+
 model = SentenceTransformer(settings.embedding_model)
 print(f"embedding ready: {model.device}, dim {model.get_sentence_embedding_dimension()}", flush=True)
 
 print(f"stt model: {settings.stt_model}", flush=True)
 from faster_whisper import WhisperModel
+
 WhisperModel(settings.stt_model, device="cpu", compute_type="int8")
 print("stt ready", flush=True)
 PY
+    fi
+
+    say ""
+    say "verifying that both models load (this is what the containers do at startup)"
+    if ! docker compose run --rm --no-deps -T worker python - <<'PY'
+from app.config import Settings
+
+settings = Settings()
+
+print(f"embedding: {settings.embedding_model}", flush=True)
+from sentence_transformers import SentenceTransformer
+
+model = SentenceTransformer(settings.embedding_model)
+dim = model.get_sentence_embedding_dimension()
+print(f"embedding ready on {model.device}, dim {dim}", flush=True)
+if dim != settings.embedding_dim:
+    raise SystemExit(f"EMBEDDING_DIM={settings.embedding_dim} but the model returns {dim}")
+
+print(f"stt: {settings.stt_model}", flush=True)
+from faster_whisper import WhisperModel
+
+WhisperModel(settings.stt_model, device="cpu", compute_type="int8")
+print("stt ready", flush=True)
+PY
+    then
+        say ""
+        say "a model still does not load; nothing was restarted."
+        say "re-run with output: bash scripts/fetch_models.sh 2>&1 | tee /tmp/models.log"
+        exit 1
+    fi
 fi
 
-# env_file: .env feeds api/worker/poller, so the endpoint and cache are in place
-# before the services start their embedding warmup.
+# env_file: .env feeds api/worker/poller, so the endpoint/paths and the cache
+# are in place before the services start their embedding warmup.
 say ""
-say "recreating api, worker and poller with the new endpoint"
+say "recreating api, worker and poller with the new model settings"
 docker compose up -d --force-recreate api worker poller
 
 say ""
 say "model-cache: $(du -sh model-cache 2>/dev/null | cut -f1)"
-say "watch the embedding warmup succeed:"
-say "  docker compose logs -f --tail=20 poller"
+say "watch the warmup succeed:"
+say "  docker compose logs --tail=20 poller | grep -E 'embedding.model.load.(started|completed|failed)'"

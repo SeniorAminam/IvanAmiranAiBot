@@ -147,29 +147,62 @@ else
     fail ".env missing"
 fi
 
-# --- Model cache and its download endpoint ---
-# huggingface.co resolves here but the file CDN is filtered, so a lazy download
-# stalls for minutes and the first embedding/STT load fails. Keep this visible.
-if [ -d model-cache/hub ]; then
-    REPOS=$(find model-cache/hub -maxdepth 1 -name 'models--*' 2>/dev/null | wc -l | tr -dc '0-9')
-    if [ "${REPOS:-0}" -gt 0 ]; then
-        ok "model cache: $(du -sh model-cache 2>/dev/null | cut -f1), ${REPOS} repo(s)"
+# --- Models on disk and how they are fetched ---
+# huggingface.co resolves here but its file CDN is filtered, so a lazy download
+# stalls for minutes and the first embedding/STT load fails. A model is either a
+# local path inside ./model-cache or a repo id behind HF_ENDPOINT. Keep it visible.
+if [ -d model-cache ]; then
+    WEIGHTS=$(find model-cache -maxdepth 3 \( -name 'pytorch_model.bin' -o -name 'model.safetensors' -o -name 'model.bin' \) 2>/dev/null | wc -l | tr -dc '0-9')
+    if [ "${WEIGHTS:-0}" -gt 0 ]; then
+        ok "model files on disk: $(du -sh model-cache 2>/dev/null | cut -f1), ${WEIGHTS} weight file(s)"
     else
-        warn "model-cache/hub is empty; pre-warm with: bash scripts/fetch_models.sh"
+        warn "no weight files in ./model-cache; run: bash scripts/fetch_models.sh"
     fi
-    INC=$(find model-cache -name '*.incomplete' 2>/dev/null | wc -l | tr -dc '0-9')
-    if [ "${INC:-0}" -gt 0 ]; then warn "${INC} incomplete model download(s); run: bash scripts/fetch_models.sh"; fi
+    INC=$(find model-cache \( -name '*.incomplete' -o -name '*.part' \) 2>/dev/null | wc -l | tr -dc '0-9')
+    if [ "${INC:-0}" -gt 0 ]; then warn "${INC} unfinished model download(s); re-run: bash scripts/fetch_models.sh"; fi
 else
     warn "no model cache yet (first use downloads); pre-warm with: bash scripts/fetch_models.sh"
 fi
 
-HF=$(val HF_ENDPOINT)
-if [ -z "$HF" ]; then
-    warn "HF_ENDPOINT unset; model downloads will stall — run: bash scripts/fetch_models.sh"
-elif have curl; then
-    CODE=$(curl -sIL -m 8 -o /dev/null -w '%{http_code}' "$HF/BAAI/bge-m3/resolve/main/config.json" 2>/dev/null || true)
-    if [ "$CODE" = 200 ]; then ok "model mirror answers: $HF"; else warn "model mirror $HF returned ${CODE:-timeout}"; fi
-fi
+# /root/.cache/huggingface is where ./model-cache is mounted in the containers.
+host_path() {
+    case "$1" in
+        /root/.cache/huggingface/*) printf 'model-cache/%s' "${1#/root/.cache/huggingface/}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+EMBMOD=$(val EMBEDDING_MODEL)
+STTMOD=$(val STT_MODEL)
+case "$EMBMOD" in
+    /*)
+        EMBHOST=$(host_path "$EMBMOD")
+        if [ -s "$EMBHOST/pytorch_model.bin" ] || [ -s "$EMBHOST/model.safetensors" ]; then
+            ok "embedding model on disk: $EMBHOST ($(du -sh "$EMBHOST" 2>/dev/null | cut -f1))"
+        else
+            fail "embedding model path has no weights: $EMBHOST — run: bash scripts/fetch_models.sh"
+        fi
+        ;;
+    *)
+        HFM=$(val HF_ENDPOINT)
+        if [ -z "$HFM" ]; then
+            warn "EMBEDDING_MODEL=$EMBMOD is a repo id and HF_ENDPOINT is unset; the download will stall — run: bash scripts/fetch_models.sh"
+        elif have curl; then
+            CODE=$(curl -sIL -m 8 -o /dev/null -w '%{http_code}' "$HFM/$EMBMOD/resolve/main/config.json" 2>/dev/null || true)
+            if [ "$CODE" = 200 ]; then ok "model mirror answers: $HFM"; else warn "model mirror $HFM returned ${CODE:-timeout}"; fi
+        fi
+        ;;
+    esac
+case "$STTMOD" in
+    /*)
+        STTHOST=$(host_path "$STTMOD")
+        if [ -s "$STTHOST/model.bin" ]; then
+            ok "stt model on disk: $STTHOST ($(du -sh "$STTHOST" 2>/dev/null | cut -f1))"
+        else
+            fail "stt model path has no weights: $STTHOST — run: bash scripts/fetch_models.sh"
+        fi
+        ;;
+    *) warn "STT_MODEL=$STTMOD is a repo id; it downloads on the first voice message" ;;
+esac
 
 # --- Filesystem permissions and port ---
 if [ -w . ]; then ok "project directory writable by $(id -un)"; else fail "project directory not writable (owner: $(stat -c %U . 2>/dev/null || echo unknown))"; fi
