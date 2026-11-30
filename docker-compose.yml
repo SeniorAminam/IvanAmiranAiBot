@@ -49,6 +49,9 @@ services:
     environment:
       LOG_SERVICE: api
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_DIR: ${LOG_DIR:-./var/logs}
+      LOG_MAX_MB: ${LOG_MAX_MB:-20}
+      LOG_BACKUP_COUNT: ${LOG_BACKUP_COUNT:-10}
     build:
       context: .
       args:
@@ -72,6 +75,9 @@ services:
     environment:
       LOG_SERVICE: worker
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_DIR: ${LOG_DIR:-./var/logs}
+      LOG_MAX_MB: ${LOG_MAX_MB:-20}
+      LOG_BACKUP_COUNT: ${LOG_BACKUP_COUNT:-10}
     build:
       context: .
       args:
@@ -98,6 +104,9 @@ services:
     environment:
       LOG_SERVICE: poller
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_DIR: ${LOG_DIR:-./var/logs}
+      LOG_MAX_MB: ${LOG_MAX_MB:-20}
+      LOG_BACKUP_COUNT: ${LOG_BACKUP_COUNT:-10}
     build:
       context: .
       args:
@@ -107,6 +116,7 @@ services:
     command: python -m app.bot.poller
     env_file: .env
     volumes:
+      - ./var:/app/var
       - ./model-cache:/root/.cache/huggingface
     depends_on:
       api: {condition: service_started}

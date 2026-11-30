@@ -440,5 +440,38 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(sources, [])
 
 
+class LoggingTests(unittest.TestCase):
+    def test_file_logging_writes_rotating_json_without_secrets(self):
+        import logging
+        import tempfile
+        from app.observability import configure_logging, log_event
+
+        root = logging.getLogger()
+        previous_dir = os.environ.get("LOG_DIR")
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["LOG_DIR"] = tmp
+            try:
+                configure_logging("test")
+                log_event(logging.getLogger("test.file"), "test.event",
+                          user_id="u1", prompt="secret-value")
+                for handler in root.handlers:
+                    if getattr(handler, "_ivan_file_handler", False):
+                        handler.flush()
+                rows = [json.loads(line) for line in
+                        (Path(tmp) / "test.log").read_text(encoding="utf-8").splitlines()]
+            finally:
+                for handler in list(root.handlers):
+                    if getattr(handler, "_ivan_file_handler", False):
+                        root.removeHandler(handler)
+                        handler.close()
+                if previous_dir is None:
+                    os.environ.pop("LOG_DIR", None)
+                else:
+                    os.environ["LOG_DIR"] = previous_dir
+        self.assertEqual(rows[-1]["event"], "test.event")
+        self.assertEqual(rows[-1]["user_id"], "u1")
+        self.assertEqual(rows[-1]["prompt"], "[omitted]")
+
+
 if __name__ == "__main__":
     unittest.main()

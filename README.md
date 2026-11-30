@@ -128,6 +128,25 @@ python -c "from app.security import hash_password; print(hash_password('رمز-�
 
 هیچ منبعی در دو split نمی‌افتد، رکوردهای تکراری حذف می‌شوند و هر رکوردی که PII داشته باشد کنار گذاشته می‌شود.
 
+## لاگ‌ها و ردگیری
+
+هر سرویس همان لاگ JSON را هم به `stdout` (برای `docker compose logs`) و هم به یک فایل چرخشی روی هاست می‌نویسد:
+
+| فایل | سرویس | چه چیزی دارد |
+|---|---|---|
+| `./var/logs/api.log` | `api` | درخواست‌های webhook، health، خطاهای HTTP، پاسخ‌های RAG در سمت API |
+| `./var/logs/worker.log` | `worker` | رونویسی، استخراج دانش، ایندکس، شکست jobها با نام مرحله |
+| `./var/logs/poller.log` | `poller` | هر update بله، هر کنش کاربر/مدیر در ربات، ارسال پیام‌ها، پاسخ‌های چت |
+
+- چرخش فایل با `LOG_MAX_MB` (پیش‌فرض ۲۰ مگابایت) و `LOG_BACKUP_COUNT` (پیش‌فرض ۱۰ نسخه)؛ برای خاموش کردن فایل‌ها `LOG_DIR=off`.
+- رخدادهای کلیدی: `bot.user.action` (دکمه‌های منو)، `bot.user.text` (متن کاربر با پیش‌نمایش ۲۰۰ نویسه‌ایِ PII‌پاک‌شده)، `bot.user.audio`، `bale.api.response` (پیام ارسالی ربات با پیش‌نمایش)، `consent.updated`، `admin.action.started`، `admin.experience.reviewed` (با `indexed_chunks`)، `pipeline.stage.*`، `rag.retrieval.completed`، `chat.answer.trace_saved`.
+- توکن بله، رمزها و کلیدها هرگز نوشته نمی‌شوند و فیلدهای حساس (`prompt`, `transcript`, `token`, …) به‌صورت `[omitted]` درمی‌آیند.
+
+```bash
+tail -f var/logs/poller.log              # رفتار کاربر و مدیر در ربات
+tail -f var/logs/worker.log | grep -E "pipeline|knowledge"
+```
+
 ## ساختار کد
 
 ```
@@ -145,7 +164,7 @@ app/
   worker/            صف RQ و pipeline
   migrations/        مهاجرت‌های افزایشی
   security.py        رضایت، PII، هش گذرواژه، جلسه پنل
-  observability.py   لاگ JSON بدون راز و PII
+  observability.py   لاگ JSON بدون راز و PII، هم روی stdout و هم فایل چرخشی
 scripts/             deploy / rebuild / best_proxy / check_server / probe_models
 tests/               unittest برای منطق حساس
 ```

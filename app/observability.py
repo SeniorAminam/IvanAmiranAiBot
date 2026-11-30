@@ -9,6 +9,8 @@ import re
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Iterator
 
 _context: contextvars.ContextVar[dict[str, object]] = contextvars.ContextVar(
@@ -79,6 +81,32 @@ class _JsonEventFormatter(logging.Formatter):
         return json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
+def _stream_handler() -> logging.Handler:
+    handler = logging.StreamHandler(sys.stdout)
+    handler._ivan_json_handler = True  # type: ignore[attr-defined]
+    return handler
+
+
+def _file_handler(service: str) -> logging.Handler | None:
+    """Rotating JSON-lines file on the host, so logs survive container restarts."""
+    directory = os.getenv("LOG_DIR", "").strip()
+    if not directory or directory.lower() in {"off", "none", "0"}:
+        return None
+    try:
+        max_bytes = max(1, int(os.getenv("LOG_MAX_MB", "20"))) * 1024 * 1024
+        backups = max(1, int(os.getenv("LOG_BACKUP_COUNT", "10")))
+        path = Path(directory)
+        path.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            path / f"{service}.log", maxBytes=max_bytes, backupCount=backups, encoding="utf-8",
+        )
+    except (OSError, ValueError):
+        return None  # stdout stays: an unwritable log dir must never break startup
+    handler._ivan_json_handler = True  # type: ignore[attr-defined]
+    handler._ivan_file_handler = True  # type: ignore[attr-defined]
+    return handler
+
+
 def configure_logging(service: str | None = None) -> None:
     if service:
         os.environ.setdefault("LOG_SERVICE", service)
@@ -87,14 +115,17 @@ def configure_logging(service: str | None = None) -> None:
     root = logging.getLogger()
     root.setLevel(level)
     handlers = [h for h in root.handlers if getattr(h, "_ivan_json_handler", False)]
-    if handlers:
-        handler = handlers[0]
-    else:
-        handler = logging.StreamHandler(sys.stdout)
-        handler._ivan_json_handler = True  # type: ignore[attr-defined]
-        root.addHandler(handler)
-    handler.setLevel(level)
-    handler.setFormatter(_JsonEventFormatter())
+    if not handlers:
+        handlers = [_stream_handler()]
+    if not any(getattr(h, "_ivan_file_handler", False) for h in handlers):
+        file_handler = _file_handler(service or os.getenv("LOG_SERVICE", "app"))
+        if file_handler is not None:
+            handlers.append(file_handler)
+    for handler in handlers:
+        handler.setLevel(level)
+        handler.setFormatter(_JsonEventFormatter())
+        if handler not in root.handlers:
+            root.addHandler(handler)
     # Uvicorn's default access line can include the webhook query string, which
     # contains the shared secret. Application ingress events are logged below.
     access = logging.getLogger("uvicorn.access")

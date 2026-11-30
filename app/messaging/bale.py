@@ -21,7 +21,7 @@ import httpx
 
 from ..config import Settings
 from ..observability import log_event
-from ..security import safe_error
+from ..security import redact_pii, safe_error
 from .base import IncomingMessage, MessageKind, MessagingPort
 
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024   # documented getFile limit
@@ -55,8 +55,11 @@ class BaleMessenger(MessagingPort):
                             "long_poll_seconds": payload.get("timeout")})
         elif method == "sendMessage":
             markup = payload.get("reply_markup") or {}
+            # What the expert/manager actually sees in the bot, redacted and clipped.
+            preview = redact_pii(str(payload.get("text", ""))).replace("\n", " ")[:200]
             metrics.update({"chat_id": payload.get("chat_id"),
                             "message_chars": len(str(payload.get("text", ""))),
+                            "preview": preview,
                             "reply_buttons": sum(len(row) for row in markup.get("keyboard", [])),
                             "inline_buttons": sum(len(row) for row in markup.get("inline_keyboard", []))})
         elif method == "getFile":

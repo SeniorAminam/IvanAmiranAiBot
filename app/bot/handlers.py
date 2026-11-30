@@ -72,6 +72,32 @@ _STATUS_FA = {
     ExperienceStatus.pending_review: "در انتظار تأیید", ExperienceStatus.approved: "تأییدشده",
     ExperienceStatus.rejected: "ردشده",
 }
+# Stable action names in the logs; the Persian button label itself is not a log key.
+_ACTIONS = {
+    "/start": "start", "شروع": "start", "🔙 بازگشت به منو": "menu",
+    "🎙 ثبت تجربه با ویس": "experience_voice", "✍️ ثبت تجربه متنی": "experience_text",
+    "🧠 گفتگو با هوش مصنوعی": "chat", "📚 تجربیات من": "my_experiences",
+    "📊 آمار مشارکت": "my_stats", "ℹ️ راهنما": "help",
+    "🔐 تنظیمات حریم خصوصی": "privacy", "/admin": "admin_panel",
+    ADMIN_BUTTON: "admin_panel",
+    "✅ ذخیره دانش": "consent_storage_on", "❌ لغو ذخیره دانش": "consent_storage_off",
+    "✅ استفاده آموزشی": "consent_training_on", "❌ لغو استفاده آموزشی": "consent_training_off",
+}
+
+
+def _log_interaction(user, msg: IncomingMessage, text: str, admin: bool, state: dict) -> None:
+    """Audit trail of what a person did in the bot, without storing raw media."""
+    fields = {"user_id": str(user.id), "bale_user_id": msg.sender_id,
+              "is_admin": admin, "step": state.get("step"), "kind": msg.kind.value}
+    action = _ACTIONS.get(text)
+    if action:
+        log_event(logger, "bot.user.action", action=action, **fields)
+    elif text:
+        log_event(logger, "bot.user.text", chars=len(text),
+                  preview=redact_pii(text).replace("\n", " ")[:200], **fields)
+    elif msg.kind in {MessageKind.voice, MessageKind.audio, MessageKind.document}:
+        log_event(logger, "bot.user.audio", file_bytes=msg.file_size,
+                  mime_type=msg.mime_type, **fields)
 
 
 def _send(messenger: MessagingPort, chat_id: str, text: str, *, menu: bool = True,
@@ -127,6 +153,7 @@ def _handle_message(db: Session, msg: IncomingMessage, messenger: MessagingPort)
         return
     state = get_state(msg.sender_id)
     text = (msg.text or msg.caption or "").strip()
+    _log_interaction(user, msg, text, admin, state)
 
     if admin and text in {"/admin", ADMIN_BUTTON}:
         clear_state(msg.sender_id)

@@ -392,7 +392,7 @@ PY
         done
     fi
 
-    mkdir -p var/audio var/datasets
+    mkdir -p var/audio var/datasets var/logs
     say ".env looks usable"
 }
 
