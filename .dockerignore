@@ -16,5 +16,6 @@ __pycache__
 .pytest_cache
 tests
 scripts
+!scripts/gpu_preflight.py
 README.md
 *.zip

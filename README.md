@@ -58,8 +58,10 @@ sudo bash scripts/deploy.sh          # نصب/به‌روزرسانی/ترمیم
 sudo bash scripts/deploy.sh --warm-models   # دانلود یک‌باره Whisper + bge-m3
 sudo bash scripts/deploy.sh --rollback      # بازگشت به آخرین نسخه سالم
 sudo bash scripts/deploy.sh --sync-env      # افزودن کلیدهای تازه .env.example به .env
+sudo bash scripts/deploy.sh --gpu           # اجرای Whisper روی GPU (نیازمند NVIDIA Container Toolkit)
 bash scripts/fetch_models.sh         # دانلود/ترمیم مدل‌ها (خودش با sudo ادامه می‌دهد)
 bash scripts/check_server.sh         # بررسی فقط-خواندنی سرور
+bash scripts/clean_server.sh         # نمایش فایل‌های خارج از گیت (dry-run)
 ```
 
 پیش‌نیاز: Docker + Docker Compose، دست‌کم ۱۲GB فضای آزاد، دسترسی به Docker Hub (اسکریپت خودش پروکسی/میرور ایرانی را امتحان می‌کند).
@@ -77,7 +79,8 @@ bash scripts/check_server.sh         # بررسی فقط-خواندنی سرور
 | `BALE_WEBHOOK_SECRET` | خالی = حالت poller؛ پرشده = حالت webhook |
 | `OPENAI_BASE_URL` / `OPENAI_MODEL` / `OPENAI_API_KEY` | سرور Gemma 4 سازگار با OpenAI |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIM` | پیش‌فرض `BAAI/bge-m3` / `1024` (باید هم‌خوان باشد). اگر اسکریپت مدل را از ModelScope بیاورد، مقدارش مسیر محلی `/root/.cache/huggingface/bge-m3` می‌شود |
-| `STT_MODEL` / `STT_DEVICE` / `STT_COMPUTE_TYPE` | Whisper؛ روی CPU `small`/`medium` با `int8` واقع‌بینانه‌تر است |
+| `STT_MODEL` / `STT_DEVICE` / `STT_COMPUTE_TYPE` | Whisper؛ روی CPU `small`/`medium` با `int8` واقع‌بینانه‌تر است. روی میزبان GPU، `deploy.sh --gpu` این دو را به `cuda`/`float16` تغییر می‌دهد |
+| `GPU` | `1` = افزودن دائمی `docker-compose.gpu.yml` در هر دیپلوی |
 | `HF_ENDPOINT` / `HF_HUB_DISABLE_XET` | آینه دانلود مدل. روی سرورهای ایران `huggingface.co` باز است ولی CDN فایل‌ها نه؛ `bash scripts/fetch_models.sh` اول آینه‌های HF را با دانلود واقعی وزنه تست می‌کند و اگر هیچ‌کدام جواب نداد، همان فایل‌ها را از `modelscope.cn` در `./model-cache` می‌نشاند و `EMBEDDING_MODEL`/`STT_MODEL` را به مسیر محلی تغییر می‌دهد |
 | `STORAGE_BACKEND` / `MINIO_*` | `minio` (پیش‌فرض تولید) یا `local` |
 | `ADMIN_USER_IDS` | شناسه عددی مدیران بله؛ **بدون آن هیچ دانشی تأیید نمی‌شود** |
@@ -143,16 +146,18 @@ python -c "from app.security import hash_password; print(hash_password('رمز-�
 - توکن بله، رمزها و کلیدها هرگز نوشته نمی‌شوند و فیلدهای حساس (`prompt`, `transcript`, `token`, …) به‌صورت `[omitted]` درمی‌آیند.
 
 ```bash
-tail -f var/logs/poller.log              # رفتار کاربر و مدیر در ربات
-tail -f var/logs/worker.log | grep -E "pipeline|knowledge"
+```bash
+tail -f var/logs/worker.log              # رونویسی، استخراج، ایندکس
 ```
+
+فهرست کامل رخدادها، فیلدها و دستورهای جست‌وجو در [`docs/LOGGING.md`](docs/LOGGING.md) است.
 
 ## ساختار کد
 
 ```
 app/
   main.py            FastAPI: health، webhook بله، mount پنل
-  bot/               ماشین وضعیت فارسی + poller
+  bot/               ماشین وضعیت فارسی + poller؛ texts.py = همهٔ متن‌های کاربر
   messaging/         پورت پیام‌رسان + آداپتر بله
   audio/             Whisper، پاک‌سازی متن فارسی، storage
   ai/                آداپتر Gemma (OpenAI-compatible)، embedding، استخراج JSON
@@ -165,8 +170,16 @@ app/
   migrations/        مهاجرت‌های افزایشی
   security.py        رضایت، PII، هش گذرواژه، جلسه پنل
   observability.py   لاگ JSON بدون راز و PII، هم روی stdout و هم فایل چرخشی
-scripts/             deploy / rebuild / best_proxy / check_server / probe_models
+docs/                ARCHITECTURE / LOGGING / DEPLOY
+scripts/             deploy / rebuild / check_server / fetch_models / clean_server
+                     gpu_preflight.py / best_proxy / probe_models
 tests/               unittest برای منطق حساس
+
+docker-compose.yml        استک اصلی
+docker-compose.gpu.yml    override اختیاری GPU (با --gpu یا GPU=1)
+requirements.txt          وب و داده
+requirements-ml.txt       Whisper + embedding + torch
+requirements-gpu.txt      cuBLAS/cuDNN برای GPU (فقط با WITH_CUDA=1)
 ```
 
 ## تست
@@ -176,6 +189,24 @@ DATABASE_URL="sqlite://" python -m unittest tests.test_core -v
 ```
 
 تست‌ها فقط منطق خالص را پوشش می‌دهند (استخراج، PII، RAG، صف، پارس بله، دیتاست). مسیرهای وابسته به Postgres/Redis/MinIO/بله در تست خودکار پوشش ندارند و باید روی سرور با `check_server.sh` و `/health` بررسی شوند.
+
+## اجرای Whisper روی GPU
+
+```bash
+sudo bash scripts/deploy.sh --no-proxy --gpu
+docker compose exec -T worker python scripts/gpu_preflight.py
+```
+
+`--gpu` ایمیج را با کتابخانه‌های CUDA می‌سازد، `worker` را به GPU وصل می‌کند و Whisper را در `float16` اجرا می‌کند؛ اگر کتابخانه‌ها لود نشوند، خود کد به CPU برمی‌گردد و `stt.device.fallback` را لاگ می‌کند. جزئیات و راه برگشت در [`docs/DEPLOY.md`](docs/DEPLOY.md).
+
+## پاک‌سازی و نگهداری
+
+```bash
+bash scripts/clean_server.sh              # فقط نمایش فایل‌های خارج از گیت
+sudo bash scripts/clean_server.sh --apply # حذف واقعی، با نگه‌داشتن .env و داده‌ها
+```
+
+`.env`، `model-cache/`، `var/` (صدا/دیتاست/لاگ)، `logs/`، `backups/` و `.venv/` هرگز حذف نمی‌شوند.
 
 ## محدودیت‌ها و نکات عملیاتی
 
