@@ -104,6 +104,17 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(payload["model"], "Iag4a/Gemma-4-26B-A4B-it")
         self.assertEqual(parse_completion(body), "پاسخ")
 
+    def test_bot_texts_fit_one_message_and_use_one_marker(self):
+        from app.bot import texts
+        for name in ("WELCOME", "HELP", "PRIVACY", "NO_EXPERIENCES", "CHAT_ERROR"):
+            text = getattr(texts, name)
+            self.assertTrue(text.strip())
+            self.assertLessEqual(len(text), 4096, name)
+        # card() must not render "• 🆔" for items that already start with an icon
+        self.assertIn("🆔 شناسهٔ پردازش", texts.queued("job-1"))
+        self.assertNotIn("• 🆔", texts.queued("job-1"))
+        self.assertIn("• کل تجربه‌های ثبت‌شده: 3", texts.stats(3, 1))
+
     def test_bale_update_parsing(self):
         settings = type("S", (), {"bale_token": "x", "bale_api_base": "", "bale_poll_interval": 1.0})()
         bot = BaleMessenger(settings)

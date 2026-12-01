@@ -17,6 +17,7 @@ from ..audio.storage import get_storage
 from ..audio.text import make_versions
 from ..security import ConsentKind, has_consent, redact_pii, safe_error
 from ..audio.transcribe import transcribe
+from ..bot import texts
 from ..config import Settings
 from ..db import get_session_factory
 from ..knowledge.service import (
@@ -160,7 +161,7 @@ def transcribe_media(media_id: str) -> None:
                   stage=stage, duration_ms=round((perf_counter() - started) * 1000, 1),
                   error=safe_error(exc))
         _mark(db, job_id, "failed", safe_error(exc))
-        _notify_failure(db, media_id, "تبدیل ویس ناموفق بود. لطفاً دوباره ارسال کنید؛ اگر تکرار شد به مدیر اطلاع دهید.")
+        _notify_failure(db, media_id, texts.TRANSCRIBE_FAILED)
         raise
     finally:
         db.close()
@@ -214,7 +215,7 @@ def analyze_media(media_id: str) -> None:
                 try:
                     get_messenger().send_text(
                         expert.bale_user_id,
-                        f"برای تکمیل تجربه‌تان لطفاً پاسخ دهید:\n{pending.question}",
+                        texts.clarification_prompt(pending.question),
                     )
                 except Exception as send_error:
                     log_event(logger, "knowledge.clarification.delivery_failed", level=logging.ERROR,
@@ -268,7 +269,7 @@ def analyze_media(media_id: str) -> None:
             try:
                 get_messenger().send_text(
                     expert.bale_user_id,
-                    f"برای تکمیل تجربه‌تان لطفاً پاسخ دهید:\n{question}",
+                    texts.clarification_prompt(question),
                 )
             except Exception as send_error:  # never lose knowledge because of a send failure
                 log_event(logger, "knowledge.clarification.delivery_failed", level=logging.ERROR,
@@ -276,7 +277,7 @@ def analyze_media(media_id: str) -> None:
                           error=safe_error(send_error))
         else:
             try:
-                get_messenger().send_text(expert.bale_user_id, "تجربه ثبت شد و در انتظار بررسی مدیر است.")
+                get_messenger().send_text(expert.bale_user_id, texts.REVIEW_PENDING)
             except Exception as send_error:
                 log_event(logger, "knowledge.review_notification.failed", level=logging.ERROR,
                           job_id=job_id, user_id=str(expert.id), experience_id=str(exp.id),
@@ -287,7 +288,7 @@ def analyze_media(media_id: str) -> None:
                   stage=stage, duration_ms=round((perf_counter() - started) * 1000, 1),
                   error=safe_error(exc))
         _mark(db, job_id, "failed", safe_error(exc))
-        _notify_failure(db, media_id, "تحلیل تجربه ناموفق بود. لطفاً دوباره ارسال کنید؛ اگر تکرار شد به مدیر اطلاع دهید.")
+        _notify_failure(db, media_id, texts.ANALYZE_FAILED)
         raise
     finally:
         db.close()

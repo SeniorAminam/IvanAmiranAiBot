@@ -26,51 +26,18 @@ from ..models import AnswerTrace, ConsentKind, Experience, ExperienceStatus, Med
 from ..observability import log_event
 from ..rag.answerer import answer_question
 from ..security import grant_consent, has_consent, redact_pii, safe_error
-from ..worker.jobs import save_text_media
+from ..worker.jobs import analyze_media, save_text_media, transcribe_media
 from ..worker.queue import enqueue
-from ..worker.jobs import analyze_media, transcribe_media
+from . import texts
 
 logger = logging.getLogger(__name__)
 
-MENU = [
-    ["🎙 ثبت تجربه با ویس", "✍️ ثبت تجربه متنی"],
-    ["🧠 گفتگو با هوش مصنوعی", "📚 تجربیات من"],
-    ["📊 آمار مشارکت", "ℹ️ راهنما", "🔐 تنظیمات حریم خصوصی"],
-]
-WELCOME = (
-    "به دستیار دانش املاک ایوان امیران خوش آمدید.\n"
-    "تجربه واقعی خود را ثبت کنید تا در پاسخ‌های آینده مورد استفاده قرار گیرد.\n"
-    "برای ذخیره دانش و استفاده آموزشی، تنظیمات حریم خصوصی را بررسی کنید."
-)
-HELP = (
-    "راهنما:\n"
-    "🎙 ویس بفرستید تا تبدیل به متن و تجربه شود.\n"
-    "✍️ متن تجربه خود را ارسال کنید.\n"
-    "🧠 درباره املاک بپرسید؛ پاسخ از تجربیات تأییدشده است.\n"
-    "📚 وضعیت تجربیات خود را ببینید.\n"
-    "🔐 رضایت خود را مدیریت کنید."
-)
-PRIVACY_MENU = [
-    ["✅ ذخیره دانش", "❌ لغو ذخیره دانش"],
-    ["✅ استفاده آموزشی", "❌ لغو استفاده آموزشی"],
-    ["🔙 بازگشت به منو"],
-]
-PRIVACY = (
-    "حریم خصوصی:\n"
-    "✅ ذخیره دانش — اجازه نگهداری تجربه در پایگاه دانش\n"
-    "❌ لغو ذخیره دانش\n"
-    "✅ استفاده آموزشی — اجازه جداگانه برای دیتاست آموزش مدل\n"
-    "❌ لغو استفاده آموزشی\n"
-    "فایل صوتی و متن خام همیشه محفوظ نگهداری میشوند."
-)
+MENU = texts.MENU
+PRIVACY_MENU = texts.PRIVACY_MENU
+
 _AUDIO_MIMES = {
     "audio/ogg", "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav",
     "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/aac", "audio/webm", "audio/opus",
-}
-_STATUS_FA = {
-    ExperienceStatus.draft: "پیشنویس", ExperienceStatus.needs_clarification: "نیاز به توضیح",
-    ExperienceStatus.pending_review: "در انتظار تأیید", ExperienceStatus.approved: "تأییدشده",
-    ExperienceStatus.rejected: "ردشده",
 }
 # Stable action names in the logs; the Persian button label itself is not a log key.
 _ACTIONS = {
@@ -80,8 +47,8 @@ _ACTIONS = {
     "📊 آمار مشارکت": "my_stats", "ℹ️ راهنما": "help",
     "🔐 تنظیمات حریم خصوصی": "privacy", "/admin": "admin_panel",
     ADMIN_BUTTON: "admin_panel",
-    "✅ ذخیره دانش": "consent_storage_on", "❌ لغو ذخیره دانش": "consent_storage_off",
-    "✅ استفاده آموزشی": "consent_training_on", "❌ لغو استفاده آموزشی": "consent_training_off",
+    texts.CONSENT_STORAGE_ON: "consent_storage_on", texts.CONSENT_STORAGE_OFF: "consent_storage_off",
+    texts.CONSENT_TRAINING_ON: "consent_training_on", texts.CONSENT_TRAINING_OFF: "consent_training_off",
 }
 
 
@@ -144,7 +111,7 @@ def _handle_message(db: Session, msg: IncomingMessage, messenger: MessagingPort)
         else:
             if msg.callback_id:
                 try:
-                    messenger.answer_callback_query(msg.callback_id, "دسترسی مجاز نیست")
+                    messenger.answer_callback_query(msg.callback_id, texts.ACCESS_DENIED)
                 except Exception as exc:
                     log_event(logger, "admin.callback.ack_failed", level=logging.WARNING,
                               bale_user_id=msg.sender_id, error=safe_error(exc))
@@ -165,32 +132,33 @@ def _handle_message(db: Session, msg: IncomingMessage, messenger: MessagingPort)
 
     if text in {"/start", "شروع", "🔙 بازگشت به منو"}:
         set_state(msg.sender_id, {"step": "chat"})
-        _send(messenger, chat_id, WELCOME)
+        _send(messenger, chat_id, texts.WELCOME)
         return
 
     if text == "🎙 ثبت تجربه با ویس":
         set_state(msg.sender_id, {"step": "voice"})
-        _send(messenger, chat_id, "لطفاً ویس یا فایل صوتی تجربه خود را ارسال کنید.", menu=False)
+        _send(messenger, chat_id, texts.voice_prompt(settings.max_audio_mb), menu=False)
         return
     if text == "✍️ ثبت تجربه متنی":
         set_state(msg.sender_id, {"step": "text"})
-        _send(messenger, chat_id, "تجربه خود را بنویسید و ارسال کنید.", menu=False)
+        _send(messenger, chat_id, texts.TEXT_PROMPT, menu=False)
         return
     if text == "🧠 گفتگو با هوش مصنوعی":
         set_state(msg.sender_id, {"step": "chat"})
-        _send(messenger, chat_id, "سؤال خود را درباره املاک بپرسید.")
+        _send(messenger, chat_id, texts.CHAT_PROMPT)
         return
     if text == "ℹ️ راهنما":
-        _send(messenger, chat_id, HELP)
+        _send(messenger, chat_id, texts.HELP)
         return
     if text == "🔐 تنظیمات حریم خصوصی":
         storage_status = "فعال" if has_consent(db, user.id, ConsentKind.knowledge_storage) else "غیرفعال"
         train_status = "فعال" if has_consent(db, user.id, ConsentKind.model_training) else "غیرفعال"
         _send(messenger, chat_id,
-              f"{PRIVACY}\nوضعیت ذخیره دانش: {storage_status}\nوضعیت آموزش: {train_status}",
+              f"{texts.PRIVACY}\n\n📌 وضعیت فعلی\n• ذخیره دانش: {storage_status}\n• استفاده آموزشی: {train_status}",
               menu=False, keyboard=PRIVACY_MENU)
         return
-    if text in {"✅ ذخیره دانش", "❌ لغو ذخیره دانش", "✅ استفاده آموزشی", "❌ لغو استفاده آموزشی"}:
+    if text in {texts.CONSENT_STORAGE_ON, texts.CONSENT_STORAGE_OFF,
+                texts.CONSENT_TRAINING_ON, texts.CONSENT_TRAINING_OFF}:
         return _handle_consent(db, messenger, user, text)
 
     if text == "📚 تجربیات من":
@@ -198,14 +166,14 @@ def _handle_message(db: Session, msg: IncomingMessage, messenger: MessagingPort)
             select(Experience).where(Experience.expert_id == user.id)
             .order_by(Experience.created_at.desc()).limit(5)
         ).scalars().all()
-        lines = [f"• {e.title} — {_STATUS_FA.get(e.status, e.status.value)}" for e in rows]
-        _send(messenger, chat_id, "\n".join(lines) or "تاکنون تجربیاتی ثبت نکردهاید.")
+        _send(messenger, chat_id, texts.experiences_list(rows))
         return
     if text == "📊 آمار مشارکت":
         rows = db.execute(
             select(Experience.status).where(Experience.expert_id == user.id)
         ).scalars().all()
-        _send(messenger, chat_id, f"تعداد تجربیات ثبتشده: {len(rows)}")
+        approved = sum(1 for status in rows if status == ExperienceStatus.approved)
+        _send(messenger, chat_id, texts.stats(len(rows), approved))
         return
 
     if state.get("step") == "awaiting_clarification" and msg.kind == MessageKind.text:
@@ -213,34 +181,33 @@ def _handle_message(db: Session, msg: IncomingMessage, messenger: MessagingPort)
         if exp and exp.expert_id == user.id:
             answer_clarification(db, exp, text)
             clear_state(msg.sender_id)
-            _send(messenger, chat_id, "پاسخ به تجربه اصلی متصل شد. متشکرم.")
+            _send(messenger, chat_id, texts.CLARIFICATION_SAVED)
             return
 
     if state.get("step") == "voice" and msg.kind in {MessageKind.voice, MessageKind.audio, MessageKind.document}:
         if msg.kind == MessageKind.document and (msg.mime_type not in _AUDIO_MIMES):
-            _send(messenger, chat_id, "لطفاً فایل صوتی ارسال کنید.", menu=False)
+            _send(messenger, chat_id, texts.AUDIO_ONLY, menu=False)
             return
         _ingest_audio(db, msg, user, messenger, settings)
         return
 
     if state.get("step") == "text" and msg.kind == MessageKind.text:
         if not text or len(text) > 8000:
-            _send(messenger, chat_id, "متن تجربه باید بین ۱ تا ۸۰۰۰ نویسه باشد.", menu=False)
+            _send(messenger, chat_id, texts.TEXT_TOO_LONG, menu=False)
             return
         if not has_consent(db, user.id, ConsentKind.knowledge_storage):
-            _send(messenger, chat_id,
-                  "برای ثبت تجربه، ابتدا رضایت «✅ ذخیره دانش» را در تنظیمات حریم خصوصی فعال کنید.",
+            _send(messenger, chat_id, texts.consent_required_text(),
                   menu=False, keyboard=PRIVACY_MENU)
             return
         media = save_text_media(db, user, text)
         if media.expert_id != user.id:
             # sha256 dedupe is global; never attach someone else's experience to this user.
-            _send(messenger, chat_id, "این متن پیش‌تر توسط کارشناس دیگری ثبت شده است.", menu=False)
+            _send(messenger, chat_id, texts.DUPLICATE_TEXT, menu=False)
             clear_state(msg.sender_id)
             return
         job_id = enqueue(db, "analyze", str(media.id), analyze_media, str(media.id))
         clear_state(msg.sender_id)
-        _send(messenger, chat_id, f"تجربه ثبت شد و در صف تحلیل است.\nشناسه پردازش: {job_id}")
+        _send(messenger, chat_id, texts.queued(job_id))
         return
 
     if msg.kind == MessageKind.text and text:
@@ -248,29 +215,29 @@ def _handle_message(db: Session, msg: IncomingMessage, messenger: MessagingPort)
         return
 
     if msg.kind in {MessageKind.voice, MessageKind.audio, MessageKind.document}:
-        _send(messenger, chat_id, "برای ثبت این فایل، ابتدا «🎙 ثبت تجربه با ویس» را انتخاب کنید.",
-              menu=False)
+        _send(messenger, chat_id, texts.NOT_STARTED, menu=False)
         return
 
-    _send(messenger, chat_id, HELP)
+    _send(messenger, chat_id, texts.HELP)
 
 
 def _handle_consent(db: Session, messenger: MessagingPort, user, text: str) -> None:
     mapping = {
-        "✅ ذخیره دانش": (ConsentKind.knowledge_storage, True),
-        "❌ لغو ذخیره دانش": (ConsentKind.knowledge_storage, False),
-        "✅ استفاده آموزشی": (ConsentKind.model_training, True),
-        "❌ لغو استفاده آموزشی": (ConsentKind.model_training, False),
+        texts.CONSENT_STORAGE_ON: (ConsentKind.knowledge_storage, True),
+        texts.CONSENT_STORAGE_OFF: (ConsentKind.knowledge_storage, False),
+        texts.CONSENT_TRAINING_ON: (ConsentKind.model_training, True),
+        texts.CONSENT_TRAINING_OFF: (ConsentKind.model_training, False),
     }
     kind, granted = mapping.get(text, (None, False))
     if kind is None:
         return
     grant_consent(db, user, kind, granted)
     log_event(logger, "consent.updated", user_id=str(user.id), kind=kind.value, granted=granted)
-    message = "تنظیمات حریم خصوصی به‌روزرسانی شد."
+    message = texts.PRIVACY_UPDATED
     if granted and kind == ConsentKind.knowledge_storage:
         # Keep the pending step so the next message is recorded without a retry.
-        message += "\nحالا متن یا ویس تجربه‌تان را بفرستید."
+        message += "\n\n💡 حالا متن یا ویس تجربه‌تان را بفرستید."
+    _send(messenger, user.bale_user_id, message)
     _send(messenger, user.bale_user_id, message)
 
 
@@ -282,26 +249,25 @@ def _ingest_audio(db: Session, msg: IncomingMessage, user, messenger: MessagingP
               duration_seconds=msg.duration_sec)
     if not has_consent(db, user.id, ConsentKind.knowledge_storage):
         log_event(logger, "knowledge.audio.rejected", user_id=str(user.id), reason="consent_missing")
-        _send(messenger, msg.sender_id,
-              "برای ثبت فایل، ابتدا رضایت «✅ ذخیره دانش» را در تنظیمات حریم خصوصی فعال کنید.",
+        _send(messenger, msg.sender_id, texts.consent_required_audio(),
               menu=False, keyboard=PRIVACY_MENU)
         return
     if msg.file_size and msg.file_size > settings.max_audio_mb * 1024 * 1024:
         log_event(logger, "knowledge.audio.rejected", user_id=str(user.id), reason="declared_size_limit",
                   bytes=msg.file_size, max_bytes=settings.max_audio_mb * 1024 * 1024)
-        _send(messenger, msg.sender_id, f"حجم فایل باید کمتر از {settings.max_audio_mb} مگابایت باشد.", menu=False)
+        _send(messenger, msg.sender_id, texts.file_too_large(settings.max_audio_mb), menu=False)
         return
     try:
         data, suffix = messenger.download_file(msg.file_id)
     except Exception as exc:
         log_event(logger, "knowledge.audio.download_failed", level=logging.ERROR,
                   user_id=str(user.id), error=safe_error(exc))
-        _send(messenger, msg.sender_id, "دانلود فایل ناموفق بود. لطفاً کمی بعد دوباره تلاش کنید.", menu=False)
+        _send(messenger, msg.sender_id, texts.DOWNLOAD_FAILED, menu=False)
         return
     if len(data) > settings.max_audio_mb * 1024 * 1024:
         log_event(logger, "knowledge.audio.rejected", user_id=str(user.id), reason="actual_size_limit",
                   bytes=len(data), max_bytes=settings.max_audio_mb * 1024 * 1024)
-        _send(messenger, msg.sender_id, "فایل بزرگتر از حد مجاز است.", menu=False)
+        _send(messenger, msg.sender_id, texts.file_too_large(settings.max_audio_mb), menu=False)
         return
     digest = sha256(data).hexdigest()
     existing = db.execute(
@@ -311,7 +277,7 @@ def _ingest_audio(db: Session, msg: IncomingMessage, user, messenger: MessagingP
         if existing.expert_id != user.id:
             log_event(logger, "knowledge.audio.duplicate.denied", user_id=str(user.id),
                       existing_owner_id=str(existing.expert_id))
-            _send(messenger, msg.sender_id, "این فایل پیش‌تر توسط کارشناس دیگری ثبت شده است.")
+            _send(messenger, msg.sender_id, texts.DUPLICATE_AUDIO)
             clear_state(msg.sender_id)
             return
         # A previous delivery may have committed the media row but failed to
@@ -323,8 +289,7 @@ def _ingest_audio(db: Session, msg: IncomingMessage, user, messenger: MessagingP
         clear_state(msg.sender_id)
         log_event(logger, "knowledge.audio.duplicate.requeued", user_id=str(user.id),
                   media_id=str(existing.id), job_id=job_id)
-        _send(messenger, msg.sender_id,
-              f"این فایل قبلاً ثبت شده بود؛ وضعیت پردازش آن بررسی شد.\nشناسه پردازش: {job_id}")
+        _send(messenger, msg.sender_id, texts.duplicate_requeued(job_id))
         return
     key = f"audio/{digest[:2]}/{digest}{suffix}"
     get_storage(settings).put(key, data)
@@ -342,7 +307,7 @@ def _ingest_audio(db: Session, msg: IncomingMessage, user, messenger: MessagingP
     log_event(logger, "knowledge.audio.queued", user_id=str(user.id), media_id=str(media.id),
               bytes=len(data), job_id=job_id,
               duration_ms=round((perf_counter() - started) * 1000, 1))
-    _send(messenger, msg.sender_id, f"ویس دریافت شد و در صف تبدیل است.\nشناسه پردازش: {job_id}")
+    _send(messenger, msg.sender_id, texts.queued(job_id, verb="ویس"))
 
 
 def _answer_chat(db: Session, msg: IncomingMessage, user, messenger: MessagingPort,
@@ -374,9 +339,7 @@ def _answer_chat(db: Session, msg: IncomingMessage, user, messenger: MessagingPo
     log_event(logger, "chat.question.received", trace_id=str(trace_id), user_id=str(user.id),
               question_chars=len(question), history_turns=len(turns))
     try:
-        _send(messenger, msg.sender_id,
-              "سؤال دریافت شد؛ در حال بررسی دانش تأییدشده و آماده‌سازی پاسخ هستم.",
-              menu=False)
+        _send(messenger, msg.sender_id, texts.CHAT_PROGRESS, menu=False)
     except Exception as exc:
         # A progress notice is helpful but must never prevent the actual answer.
         log_event(logger, "chat.progress_notice.failed", level=logging.WARNING,
@@ -397,12 +360,12 @@ def _answer_chat(db: Session, msg: IncomingMessage, user, messenger: MessagingPo
         trace_data.setdefault("timings_ms", {})
         trace_data["status"] = "error"
         trace_data["error"] = safe_error(exc)
-        trace_data["answer"] = "در پاسخ‌گویی خطایی رخ داد. لطفاً بعداً دوباره تلاش کنید."
+        trace_data["answer"] = texts.CHAT_ERROR
         log_event(logger, "chat.answer.failed", level=logging.ERROR, trace_id=str(trace_id),
                   user_id=str(user.id), error=safe_error(exc))
         answer, sources = trace_data["answer"], []
     if sources:
-        answer += "\nمنابع: " + "، ".join(f"DSH-{sid}" for sid in sources)
+        answer += "\n\n" + texts.sources_line(sources)
     append_turn(db, convo, "user", question)
     append_turn(db, convo, "assistant", answer, sources)
 
