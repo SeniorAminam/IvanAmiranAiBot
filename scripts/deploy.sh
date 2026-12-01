@@ -92,6 +92,11 @@ they come from PROXY_USER / PROXY_PASS (or are reused from the existing
 EOF
 }
 
+# The option loop below shifts every flag away. Keep the raw arguments so the
+# detached child re-runs with the same flags (--gpu, --no-proxy, --rebuild, ...);
+# without this, the child silently deploys with the defaults instead.
+ORIG_ARGS=("$@")
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --foreground) FOREGROUND=1; shift ;;
@@ -145,7 +150,7 @@ if [ -z "${DEPLOY_RUNNING:-}" ] && [ "$FOREGROUND" -eq 0 ]; then
     STAMP=$(date +%Y%m%d-%H%M%S)
     LOG="$LOG_DIR/deploy-$STAMP.log"
     ln -sfn "deploy-$STAMP.log" "$LOG_DIR/deploy.log"
-    DEPLOY_RUNNING=1 DEPLOY_LOG="$LOG" setsid nohup bash "$0" "$@" >>"$LOG" 2>&1 </dev/null &
+    DEPLOY_RUNNING=1 DEPLOY_LOG="$LOG" setsid nohup bash "$0" "${ORIG_ARGS[@]}" >>"$LOG" 2>&1 </dev/null &
     printf 'deploy detached (pid %s)\n' "$!"
     printf 'log:    %s\n' "$LOG"
     printf 'follow: tail -f %s\n' "$LOG_DIR/deploy.log"
