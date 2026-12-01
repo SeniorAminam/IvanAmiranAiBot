@@ -38,12 +38,16 @@ def driver() -> str:
     return out.stdout.strip()
 
 
-def torch_cuda() -> str:
+def torch_info() -> str:
+    """torch is installed from the CPU wheel index on purpose (embeddings run on
+    CPU), so it is reported but never gates the GPU check: Whisper runs on
+    CTranslate2, not torch."""
     import torch
     if not torch.cuda.is_available():
-        raise RuntimeError("torch.cuda.is_available() is False")
+        return f"{torch.__version__} (CPU build; embeddings stay on CPU by design)"
     free, total = torch.cuda.mem_get_info()
-    return f"{torch.cuda.get_device_name(0)} | free {free / 2**30:.1f} of {total / 2**30:.1f} GiB"
+    return (f"{torch.__version__} | cuda build {torch.version.cuda} | "
+            f"{torch.cuda.get_device_name(0)} | free {free / 2**30:.1f} of {total / 2**30:.1f} GiB")
 
 
 def ctranslate2_cuda() -> str:
@@ -61,7 +65,10 @@ def shared_library(name: str) -> str:
 
 def main() -> int:
     check("nvidia-smi", driver)
-    check("torch cuda", torch_cuda)
+    try:
+        print(f"INFO  torch: {torch_info()}")
+    except Exception as exc:  # noqa: BLE001 - informational only
+        print(f"INFO  torch: unavailable ({exc})")
     check("ctranslate2 cuda", ctranslate2_cuda)
     for lib in ("libcublas.so.12", "libcudnn_ops.so.9", "libcudnn.so.9"):
         check(f"shared library {lib}", lambda lib=lib: shared_library(lib))

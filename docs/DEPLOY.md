@@ -19,6 +19,12 @@ sudo bash scripts/deploy.sh --no-proxy
 | `--warm-models` | دانلود یک‌بارهٔ Whisper و bge-m3 |
 | `--gpu` | افزودن `docker-compose.gpu.yml` برای اجرای Whisper روی GPU |
 
+## وابستگی‌ها و آینه‌ها
+
+- بسته‌های pip از آینهٔ PyPI ایرانی نصب می‌شوند، ولی `torch` جدا و از `https://download.pytorch.org/whl/cpu` می‌آید. چرخ `torch` روی PyPI حدود ۴ گیگ وابستگی CUDA 13 (`cuda-toolkit`، `cudnn-cu13`، `nccl`، `triton`) با خودش می‌آورد که این ایمیج لازمشان ندارد: Whisper روی CTranslate2 اجرا می‌شود و bge-m3 روی CPU. همان دانلود روی دیسک ۲۰ گیگی سرور شکست می‌خورد.
+- اگر آن آدرس از سرور در دسترس نباشد، بیلد با خط `WARN: ... unreachable` به `torch` آینهٔ PyPI برمی‌گردد؛ یعنی همان مسیر سنگین و کند. برای خاموش کردن عمدی: `TORCH_INDEX_URL=` را در `.env` خالی بگذارید.
+- بعد از بیلد، خط `torch <version> cuda_build <None|cuda>` در لاگ نشان می‌دهد کدام نسخه نصب شده است.
+
 ## اجرای Whisper روی GPU
 
 پیش‌نیاز روی میزبان: درایور NVIDIA + `nvidia-container-toolkit` (`nvidia-ctk runtime configure --runtime=docker` و ری‌استارت docker).

@@ -6,6 +6,12 @@ WORKDIR /app
 ARG APT_MIRROR=http://deb.debian.org/debian
 ARG APT_SECURITY_MIRROR=http://deb.debian.org/debian-security
 ARG PIP_INDEX_URL=https://pypi.org/simple
+# torch is installed from PyTorch's own CPU wheel index. The plain PyPI wheel
+# drags in ~4GB of CUDA 13 wheels (cuda-toolkit, cudnn-cu13, nccl, triton) that
+# this image never uses: Whisper runs on CTranslate2 and bge-m3 embeds on CPU.
+# Downloading those from an Iranian mirror times out on the 20G disk budget.
+# Set TORCH_INDEX_URL to an empty build arg to install torch from PIP_INDEX_URL.
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 # 1 adds the cuBLAS/cuDNN wheels that faster-whisper needs on a GPU host.
 ARG WITH_CUDA=0
 RUN for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
@@ -22,12 +28,22 @@ RUN for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sourc
 COPY requirements.txt requirements-ml.txt requirements-gpu.txt ./
 # Iranian PyPI mirrors regularly answer 5xx for a single file; retry a few
 # times in-process before failing the whole layer.
-RUN pip install --index-url "$PIP_INDEX_URL" --retries 5 --timeout 60 \
+RUN set -eu; \
+    if [ -n "$TORCH_INDEX_URL" ]; then \
+        if pip install --index-url "$TORCH_INDEX_URL" --retries 5 --timeout 60 \
+               --no-cache-dir "torch>=2.3,<3"; then \
+            echo "torch installed from the CPU wheel index ($TORCH_INDEX_URL)"; \
+        else \
+            echo "WARN: $TORCH_INDEX_URL unreachable; torch will come from $PIP_INDEX_URL (large CUDA download)"; \
+        fi; \
+    fi; \
+    pip install --index-url "$PIP_INDEX_URL" --retries 5 --timeout 60 \
         --no-cache-dir -r requirements.txt -r requirements-ml.txt && \
     if [ "$WITH_CUDA" = "1" ]; then \
         pip install --index-url "$PIP_INDEX_URL" --retries 5 --timeout 60 \
             --no-cache-dir -r requirements-gpu.txt; \
-    fi
+    fi && \
+    python -c 'import torch; print("torch", torch.__version__, "cuda_build", torch.version.cuda)'
 
 # Faster-whisper (CTranslate2) dlopen()s cuBLAS/cuDNN from the pip wheels above;
 # without this path it fails with "libcudnn_ops.so.9: cannot open shared object".

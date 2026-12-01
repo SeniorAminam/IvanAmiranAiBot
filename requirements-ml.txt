@@ -1,3 +1,5 @@
 faster-whisper>=1.1,<2
 sentence-transformers>=3.4,<6
+# Installed before this file by the Dockerfile, from TORCH_INDEX_URL (CPU
+# wheels). Listed here so a bare `pip install -r` on a dev machine still works.
 torch>=2.3,<3

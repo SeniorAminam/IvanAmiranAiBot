@@ -745,10 +745,18 @@ select_package_mirrors() {
     saved_apt=$(sed -n '1p' "$STATE_DIR/package-mirrors" 2>/dev/null || true)
     saved_security=$(sed -n '2p' "$STATE_DIR/package-mirrors" 2>/dev/null || true)
     saved_pip=$(sed -n '3p' "$STATE_DIR/package-mirrors" 2>/dev/null || true)
+    saved_torch=$(sed -n '4p' "$STATE_DIR/package-mirrors" 2>/dev/null || true)
     requested_pip=${PIP_INDEX_URL:-$(env_get PIP_INDEX_URL)}
     APT_MIRROR=${APT_MIRROR:-http://deb.debian.org/debian}
     APT_SECURITY_MIRROR=${APT_SECURITY_MIRROR:-http://deb.debian.org/debian-security}
     PIP_INDEX_URL=${PIP_INDEX_URL:-https://pypi.org/simple}
+    # torch comes from PyTorch's CPU wheel index: the plain PyPI wheel pulls in
+    # ~4GB of CUDA 13 wheels this image never uses. An empty value installs
+    # torch from PIP_INDEX_URL instead.
+    TORCH_INDEX_URL=${TORCH_INDEX_URL-$(env_get TORCH_INDEX_URL)}
+    if [ -z "$TORCH_INDEX_URL" ] && [ -z "$saved_torch" ]; then
+        TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+    fi
 
     # Debian slim publishes its codename through os-release. Check signed
     # repository metadata paths before passing an Iranian apt mirror to build.
@@ -823,8 +831,9 @@ select_package_mirrors() {
     fi
     export APT_MIRROR APT_SECURITY_MIRROR
 
-    # Probe packages whose metadata access blocked the last production build;
-    # a fast torch page alone does not prove tokenizers is reachable.
+    # Probe packages whose metadata access blocked the last production build.
+    # torch is not probed: it is installed from TORCH_INDEX_URL, and a mirror
+    # that lacks it is still fine for the packages that do come from PyPI.
     pypi_candidates=${PIP_MIRRORS:-"https://mirror-pypi.runflare.com/simple https://mirror2.chabokan.net/pypi/simple https://pypi.iranserver.com/repository/pypi/simple https://package-mirror.liara.ir/repository/pypi/simple https://pypi.devneeds.ir/simple https://pypi.chrepo.ir/simple"}
     if [ -n "${PIP_INDEX_URL:-}" ]; then indexes+=("${PIP_INDEX_URL%/}"); fi
     read -r -a configured_indexes <<< "$pypi_candidates"
@@ -837,7 +846,7 @@ select_package_mirrors() {
         local index=$1 package out status start
         PIP_PROBE_REASON="unknown package"
         start=$(date +%s%3N)
-        for package in tokenizers torch faster-whisper sentence-transformers; do
+        for package in tokenizers faster-whisper sentence-transformers; do
             out=$(curl -sS -o /dev/null -w '%{http_code}' --noproxy '*' --connect-timeout 2 --max-time 6 \
                 "$index/$package/" 2>/dev/null || true)
             status=${out:-000}
@@ -858,7 +867,7 @@ select_package_mirrors() {
             best_index=$index
             best_elapsed=$PIP_PROBE_MS
             PYPI_VALIDATED+=("$index")
-            say "reusing validated PyPI index for tokenizers, torch, faster-whisper, and sentence-transformers: $(mask_url "$best_index")"
+            say "reusing validated PyPI index for tokenizers, faster-whisper, and sentence-transformers: $(mask_url "$best_index")"
             break
         fi
     done
@@ -908,9 +917,24 @@ select_package_mirrors() {
     fi
     export PIP_INDEX_URL
 
+    # torch's own index is the difference between a ~400MB dependency layer and
+    # a ~7GB one, so check it explicitly and say which path the build will take.
+    if [ -n "$TORCH_INDEX_URL" ]; then
+        status=$(curl -sS -o /dev/null -w '%{http_code}' --noproxy '*' --connect-timeout 3 --max-time 8 \
+            "$TORCH_INDEX_URL/torch/" 2>/dev/null || true)
+        if [ "${status:-000}" = "200" ]; then
+            say "torch CPU wheels reachable: $(mask_url "$TORCH_INDEX_URL")"
+        else
+            warn "$(mask_url "$TORCH_INDEX_URL") answered HTTP ${status:-000}; the build will fall back to torch from the PyPI mirror (~7GB of CUDA wheels) if it stays down"
+        fi
+    else
+        say "TORCH_INDEX_URL is empty: torch will be installed from $PIP_INDEX_URL (large CUDA download)"
+    fi
+    export TORCH_INDEX_URL
+
     if [ "$apt_ok" -ne 2 ] && [ -n "$best_index" ]; then
         state_tmp=$(mktemp "$STATE_DIR/package-mirrors.XXXXXX") || die "cannot save package mirror selection"
-        printf '%s\n%s\n%s\n' "$APT_MIRROR" "$APT_SECURITY_MIRROR" "$PIP_INDEX_URL" > "$state_tmp"
+        printf '%s\n%s\n%s\n%s\n' "$APT_MIRROR" "$APT_SECURITY_MIRROR" "$PIP_INDEX_URL" "$TORCH_INDEX_URL" > "$state_tmp"
         chmod 600 "$state_tmp"
         mv -f "$state_tmp" "$STATE_DIR/package-mirrors"
         as_owner "$STATE_DIR/package-mirrors"
