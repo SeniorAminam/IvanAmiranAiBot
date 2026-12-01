@@ -15,13 +15,23 @@ from .base import LLM, LLMError
 logger = logging.getLogger(__name__)
 
 
-def parse_completion(text: str) -> str:
+def parse_payload(text: str) -> dict:
     """Some proxies append `data: [DONE]` after the JSON object; strip that safely."""
     payload = text.split("\ndata:")[0].split("data:")[0].strip()
     try:
         data = json.loads(payload)
+    except ValueError as exc:
+        raise LLMError("unusable chat completion payload") from exc
+    if not isinstance(data, dict):
+        raise LLMError("unusable chat completion payload")
+    return data
+
+
+def parse_completion(text: str) -> str:
+    data = parse_payload(text)
+    try:
         content = data["choices"][0]["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
+    except (KeyError, IndexError, TypeError) as exc:
         raise LLMError("unusable chat completion payload") from exc
     if not isinstance(content, str) or not content.strip():
         raise LLMError("model returned an empty response")
@@ -70,22 +80,26 @@ class OpenAICompatibleChat(LLM):
                       error=safe_error(exc))
             raise LLMError(f"chat request failed: {exc}") from exc
         try:
-            content = parse_completion(r.text)
-        except LLMError as exc:
+            payload = parse_payload(r.text)
+            content = payload["choices"][0]["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise LLMError("model returned an empty response")
+        except (LLMError, KeyError, IndexError, TypeError) as exc:
             log_event(logger, "llm.chat.invalid_response", level=logging.ERROR,
                       model=self.settings.openai_model, http_status=r.status_code,
                       response_bytes=len(r.content),
                       duration_ms=round((perf_counter() - started) * 1000, 1),
                       error=safe_error(exc))
-            raise
-        try:
-            usage = r.json().get("usage") or {}
-        except (ValueError, AttributeError):
-            usage = {}
-        log_event(logger, "llm.chat.response", model=self.settings.openai_model,
+            raise LLMError(str(exc)) from exc
+        usage = payload.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+        log_event(logger, "llm.chat.response", model=payload.get("model") or self.settings.openai_model,
                   http_status=r.status_code, response_chars=len(content),
+                  response_id=payload.get("id"),
+                  finish_reason=(payload.get("choices") or [{}])[0].get("finish_reason"),
                   prompt_tokens=usage.get("prompt_tokens"),
                   completion_tokens=usage.get("completion_tokens"),
                   total_tokens=usage.get("total_tokens"),
+                  usage_reported=bool(usage),
                   duration_ms=round((perf_counter() - started) * 1000, 1))
         return content

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
 from app.ai.extraction import extract_knowledge
-from app.ai.openai_compatible import parse_completion
+from app.ai.openai_compatible import parse_completion, parse_payload
 from app.ai.prompts import ABSTENTION
 from app.audio.text import make_versions
 from app.dataset.builder import _record, _split
@@ -90,6 +90,18 @@ class CoreTests(unittest.TestCase):
 
     def test_proxy_completion_tolerates_trailing_done_marker(self):
         body = json.dumps({"choices": [{"message": {"content": "پاسخ"}}]}) + "\n\ndata: [DONE]"
+        self.assertEqual(parse_completion(body), "پاسخ")
+
+    def test_proxy_payload_keeps_token_usage_despite_done_marker(self):
+        body = json.dumps({
+            "id": "req-1",
+            "model": "Iag4a/Gemma-4-26B-A4B-it",
+            "choices": [{"message": {"content": "پاسخ"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+        }) + "\n\ndata: [DONE]"
+        payload = parse_payload(body)
+        self.assertEqual(payload["usage"]["total_tokens"], 18)
+        self.assertEqual(payload["model"], "Iag4a/Gemma-4-26B-A4B-it")
         self.assertEqual(parse_completion(body), "پاسخ")
 
     def test_bale_update_parsing(self):
