@@ -1,0 +1,28 @@
+# GPU override for hosts with the NVIDIA Container Toolkit installed.
+#
+# Apply it with:
+#   sudo bash scripts/deploy.sh --gpu
+# or keep it permanent by adding GPU=1 to .env.
+#
+# Without this file the worker runs Whisper on the CPU (int8). With it, the
+# worker gets one GPU and runs Whisper in float16, and the image is rebuilt
+# with WITH_CUDA=1 so the cuBLAS/cuDNN libraries exist inside the container.
+# If the GPU libraries fail to load, app/audio/transcribe.py falls back to the
+# CPU and logs stt.device.fallback instead of failing the job.
+services:
+  worker:
+    build:
+      args:
+        WITH_CUDA: "1"
+    environment:
+      # Compose gives `environment` precedence over env_file, so these win over
+      # whatever STT_DEVICE/STT_COMPUTE_TYPE say in .env.
+      STT_DEVICE: cuda
+      STT_COMPUTE_TYPE: float16
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

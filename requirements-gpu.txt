@@ -1,0 +1,6 @@
+# Installed only when the image is built with WITH_CUDA=1 (deploy.sh --gpu).
+# faster-whisper runs on CTranslate2, which needs cuBLAS 12 and cuDNN 9 at
+# runtime; these wheels ship the shared libraries inside site-packages, so the
+# image does not need a full CUDA base image.
+nvidia-cublas-cu12>=12.4,<13
+nvidia-cudnn-cu12>=9.1,<10

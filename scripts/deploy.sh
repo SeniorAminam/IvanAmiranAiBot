@@ -58,6 +58,7 @@ FIX_ENV=0
 SYNC_ENV=0
 REPAIR_DOCKER=0
 BUILD_NO_CACHE=0
+GPU_FLAG=0
 DRY=0
 
 usage() {
@@ -78,6 +79,8 @@ usage: sudo bash scripts/deploy.sh [options]
   --sync-env        append every .env.example key that is missing from .env and exit
                     (existing values are never touched)
   --repair-docker   reinstall the docker packages if the daemon is broken
+  --gpu             also apply docker-compose.gpu.yml (worker gets a GPU and
+                    Whisper runs in float16; needs the NVIDIA Container Toolkit)
   --proxy-refresh   ignore a working proxy and rank scripts/proxies.txt again
   --host H          apply proxy H directly (IP or host:port), skip ranking
   --no-proxy        remove the daemon proxy config and build directly
@@ -104,6 +107,7 @@ while [ $# -gt 0 ]; do
         --fix-env) FIX_ENV=1; shift ;;
         --sync-env) SYNC_ENV=1; FOREGROUND=1; shift ;;
         --repair-docker) REPAIR_DOCKER=1; shift ;;
+        --gpu) GPU_FLAG=1; shift ;;
         --proxy-refresh) PROXY_REFRESH=1; shift ;;
         --host)
             [ $# -ge 2 ] || { printf '%s\n' '--host needs a value' >&2; exit 2; }
@@ -240,6 +244,18 @@ env_set() {
     chmod 600 .env
     as_owner .env
 }
+
+# Optional GPU stack: COMPOSE_FILE is read by every `docker compose` call, so
+# the override applies without touching the 30+ compose invocations below.
+if [ "$GPU_FLAG" = "1" ] || [ "$(env_get GPU)" = "1" ]; then
+    [ -f docker-compose.gpu.yml ] || die "--gpu requested but docker-compose.gpu.yml is missing"
+    export COMPOSE_FILE="docker-compose.yml:docker-compose.gpu.yml"
+    export WITH_CUDA=1
+    GPU_ENABLED=1
+    say "gpu: worker gets one GPU and Whisper runs as cuda/float16 (docker-compose.gpu.yml)"
+else
+    GPU_ENABLED=0
+fi
 
 is_placeholder() {
     local v=$1
