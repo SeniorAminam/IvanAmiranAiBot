@@ -830,6 +830,9 @@ select_package_mirrors() {
     read -r -a configured_indexes <<< "$pypi_candidates"
     indexes+=("${configured_indexes[@]}")
     local pypi_tmpdir best_index="" best_elapsed=999999 fail_file
+    # every mirror that passed the probe, fastest first; rotate_pypi_index uses
+    # this list when a build fails on one mirror
+    PYPI_VALIDATED=()
     probe_pypi_index() {
         local index=$1 package out status start
         PIP_PROBE_REASON="unknown package"
@@ -854,6 +857,7 @@ select_package_mirrors() {
         if probe_pypi_index "$index"; then
             best_index=$index
             best_elapsed=$PIP_PROBE_MS
+            PYPI_VALIDATED+=("$index")
             say "reusing validated PyPI index for tokenizers, torch, faster-whisper, and sentence-transformers: $(mask_url "$best_index")"
             break
         fi
@@ -877,6 +881,9 @@ select_package_mirrors() {
         if compgen -G "$pypi_tmpdir/[0-9]*" >/dev/null; then
             while IFS='|' read -r elapsed_ms index; do
                 [ -n "$index" ] || continue
+                # Keep every mirror that answered the probe: a single 5xx file on
+                # the fastest one must not fail the whole build.
+                PYPI_VALIDATED+=("$index")
                 if [ "$elapsed_ms" -lt "$best_elapsed" ]; then
                     best_elapsed=$elapsed_ms
                     best_index=$index
@@ -916,6 +923,23 @@ select_package_mirrors() {
         ensure_proxy
         FORCE_PROXY_TRANSPORT=0
     fi
+}
+
+# A build can still fail on one package: Iranian mirrors answer 5xx for
+# individual files (e.g. regex) even when the probe passed. Before each retry,
+# point pip at the next validated mirror, then at the official index, so the
+# retry is not a byte-for-byte repeat of the failure.
+rotate_pypi_index() {
+    local index
+    for index in ${PYPI_VALIDATED[@]+"${PYPI_VALIDATED[@]}"} https://pypi.org/simple; do
+        index=${index%/}
+        [ "$index" = "${PIP_INDEX_URL:-}" ] && continue
+        PIP_INDEX_URL=$index
+        export PIP_INDEX_URL
+        say "next build attempt uses PyPI index: $(mask_url "$PIP_INDEX_URL")"
+        return 0
+    done
+    return 1
 }
 
 remove_proxy_config() {
@@ -1383,6 +1407,7 @@ if [ "$build_needed" -eq 1 ]; then
         fi
         warn "build attempt $attempt failed after $(( $(date +%s) - attempt_started ))s; see the pip/BuildKit error immediately above"
         [ "$attempt" -lt 3 ] || break
+        rotate_pypi_index || warn "no other PyPI index to try; retrying with the same one"
         if [ "$(avail_gb)" -lt 8 ]; then
             warn "disk is low; pruning dangling images while preserving BuildKit cache"
             docker image prune -f >/dev/null 2>&1 || true

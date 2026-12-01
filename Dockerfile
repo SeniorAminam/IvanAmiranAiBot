@@ -20,9 +20,13 @@ RUN for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sourc
     ffmpeg libstdc++6 curl ca-certificates && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt requirements-ml.txt requirements-gpu.txt ./
-RUN pip install --index-url "$PIP_INDEX_URL" --no-cache-dir -r requirements.txt -r requirements-ml.txt && \
+# Iranian PyPI mirrors regularly answer 5xx for a single file; retry a few
+# times in-process before failing the whole layer.
+RUN pip install --index-url "$PIP_INDEX_URL" --retries 5 --timeout 60 \
+        --no-cache-dir -r requirements.txt -r requirements-ml.txt && \
     if [ "$WITH_CUDA" = "1" ]; then \
-        pip install --index-url "$PIP_INDEX_URL" --no-cache-dir -r requirements-gpu.txt; \
+        pip install --index-url "$PIP_INDEX_URL" --retries 5 --timeout 60 \
+            --no-cache-dir -r requirements-gpu.txt; \
     fi
 
 # Faster-whisper (CTranslate2) dlopen()s cuBLAS/cuDNN from the pip wheels above;
