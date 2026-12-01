@@ -740,23 +740,26 @@ select_package_mirrors() {
     step "APT and PyPI mirrors"
     local base main security status codename index elapsed_ms out i apt_ok
     local apt_roots pypi_candidates saved_apt saved_security saved_pip requested_pip state_tmp
-    local -a indexes=() configured_indexes=()
+    local candidate torch_source=''
+    local -a indexes=() configured_indexes=() torch_rejected=()
 
     saved_apt=$(sed -n '1p' "$STATE_DIR/package-mirrors" 2>/dev/null || true)
     saved_security=$(sed -n '2p' "$STATE_DIR/package-mirrors" 2>/dev/null || true)
     saved_pip=$(sed -n '3p' "$STATE_DIR/package-mirrors" 2>/dev/null || true)
     saved_torch=$(sed -n '4p' "$STATE_DIR/package-mirrors" 2>/dev/null || true)
+    saved_torch_links=$(sed -n '5p' "$STATE_DIR/package-mirrors" 2>/dev/null || true)
     requested_pip=${PIP_INDEX_URL:-$(env_get PIP_INDEX_URL)}
     APT_MIRROR=${APT_MIRROR:-http://deb.debian.org/debian}
     APT_SECURITY_MIRROR=${APT_SECURITY_MIRROR:-http://deb.debian.org/debian-security}
     PIP_INDEX_URL=${PIP_INDEX_URL:-https://pypi.org/simple}
-    # torch comes from PyTorch's CPU wheel index: the plain PyPI wheel pulls in
-    # ~4GB of CUDA 13 wheels this image never uses. An empty value installs
-    # torch from PIP_INDEX_URL instead.
+    # torch must come from a CPU wheel source: the plain PyPI wheel pulls in
+    # ~1.2GB of CUDA 13 wheels this image never uses, and one stalled nvidia-*
+    # download kills the whole build. TORCH_INDEX_URL is a PEP 503 index,
+    # TORCH_FIND_LINKS a flat wheel directory; the probes below pick whichever
+    # answers and pass it to the build as a docker build arg.
     TORCH_INDEX_URL=${TORCH_INDEX_URL-$(env_get TORCH_INDEX_URL)}
-    if [ -z "$TORCH_INDEX_URL" ] && [ -z "$saved_torch" ]; then
-        TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
-    fi
+    TORCH_FIND_LINKS=${TORCH_FIND_LINKS-$(env_get TORCH_FIND_LINKS)}
+    ALLOW_CUDA_TORCH=${ALLOW_CUDA_TORCH-$(env_get ALLOW_CUDA_TORCH)}
 
     # Debian slim publishes its codename through os-release. Check signed
     # repository metadata paths before passing an Iranian apt mirror to build.
@@ -832,8 +835,7 @@ select_package_mirrors() {
     export APT_MIRROR APT_SECURITY_MIRROR
 
     # Probe packages whose metadata access blocked the last production build.
-    # torch is not probed: it is installed from TORCH_INDEX_URL, and a mirror
-    # that lacks it is still fine for the packages that do come from PyPI.
+    # torch is not probed here: it has its own wheel sources, checked below.
     pypi_candidates=${PIP_MIRRORS:-"https://mirror-pypi.runflare.com/simple https://mirror2.chabokan.net/pypi/simple https://pypi.iranserver.com/repository/pypi/simple https://package-mirror.liara.ir/repository/pypi/simple https://pypi.devneeds.ir/simple https://pypi.chrepo.ir/simple"}
     if [ -n "${PIP_INDEX_URL:-}" ]; then indexes+=("${PIP_INDEX_URL%/}"); fi
     read -r -a configured_indexes <<< "$pypi_candidates"
@@ -917,24 +919,76 @@ select_package_mirrors() {
     fi
     export PIP_INDEX_URL
 
-    # torch's own index is the difference between a ~400MB dependency layer and
-    # a ~7GB one, so check it explicitly and say which path the build will take.
-    if [ -n "$TORCH_INDEX_URL" ]; then
-        status=$(curl -sS -o /dev/null -w '%{http_code}' --noproxy '*' --connect-timeout 3 --max-time 8 \
-            "$TORCH_INDEX_URL/torch/" 2>/dev/null || true)
-        if [ "${status:-000}" = "200" ]; then
-            say "torch CPU wheels reachable: $(mask_url "$TORCH_INDEX_URL")"
-        else
-            warn "$(mask_url "$TORCH_INDEX_URL") answered HTTP ${status:-000}; the build will fall back to torch from the PyPI mirror (~7GB of CUDA wheels) if it stays down"
+    # torch's wheel source is the difference between a ~400MB layer and a
+    # ~2GB one, so probe every candidate and hand the build the first that
+    # actually serves a torch wheel. download.pytorch.org is filtered from this
+    # host, so the list continues with mirrors that carry the same index.
+    torch_index_reachable() {
+        local body
+        body=$(curl -sS --noproxy '*' --connect-timeout 3 --max-time 10 "${1%/}/torch/" 2>/dev/null || true)
+        printf '%s' "$body" | grep -Eq 'torch-[0-9][^"<> ]*cp3'
+    }
+    torch_links_reachable() {
+        local body
+        body=$(curl -sS --noproxy '*' --connect-timeout 3 --max-time 10 "${1%/}/" 2>/dev/null || true)
+        printf '%s' "$body" | grep -Eq 'torch-[0-9][^"<> ]*cp3'
+    }
+    torch_source=''
+    TORCH_INDEXES=${TORCH_INDEXES:-"https://download.pytorch.org/whl/cpu https://mirror.nju.edu.cn/pytorch/whl/cpu"}
+    TORCH_LINKS=${TORCH_LINKS:-"https://mirrors.aliyun.com/pytorch-wheels/cpu https://mirror.sjtu.edu.cn/pytorch-wheels/cpu"}
+    for candidate in "$TORCH_INDEX_URL" "$saved_torch" $TORCH_INDEXES; do
+        [ -n "$candidate" ] || continue
+        candidate=${candidate%/}
+        case "$candidate" in http://*|https://*) ;; *) warn "ignoring invalid torch index: $candidate"; continue ;; esac
+        if torch_index_reachable "$candidate"; then
+            TORCH_INDEX_URL=$candidate
+            torch_source=index
+            break
         fi
-    else
-        say "TORCH_INDEX_URL is empty: torch will be installed from $PIP_INDEX_URL (large CUDA download)"
+        torch_rejected+=("$candidate")
+    done
+    if [ -z "$torch_source" ]; then
+        for candidate in "$TORCH_FIND_LINKS" "$saved_torch_links" $TORCH_LINKS; do
+            [ -n "$candidate" ] || continue
+            candidate=${candidate%/}
+            case "$candidate" in http://*|https://*) ;; *) warn "ignoring invalid torch wheel directory: $candidate"; continue ;; esac
+            if torch_links_reachable "$candidate"; then
+                TORCH_FIND_LINKS=$candidate
+                torch_source=links
+                break
+            fi
+            torch_rejected+=("$candidate")
+        done
     fi
-    export TORCH_INDEX_URL
+    for candidate in ${torch_rejected[@]+"${torch_rejected[@]}"}; do
+        say "torch wheel source unreachable: $(mask_url "$candidate")"
+    done
+    case "$torch_source" in
+        index)
+            TORCH_FIND_LINKS=''
+            say "torch CPU wheels: $(mask_url "$TORCH_INDEX_URL") (PEP 503 index)"
+            ;;
+        links)
+            TORCH_INDEX_URL=''
+            say "torch CPU wheels: $(mask_url "$TORCH_FIND_LINKS") (wheel directory)"
+            ;;
+        *)
+            if [ "$ALLOW_CUDA_TORCH" = "1" ]; then
+                TORCH_INDEX_URL=''
+                TORCH_FIND_LINKS=''
+                warn "no torch CPU wheel source answered; torch will come from $PIP_INDEX_URL with ~1.2GB of CUDA wheels (ALLOW_CUDA_TORCH=1)"
+            else
+                TORCH_INDEX_URL=${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+                TORCH_FIND_LINKS=''
+                warn "no torch CPU wheel source answered; the build stops at the torch layer unless TORCH_INDEX_URL/TORCH_FIND_LINKS point at a reachable mirror, or ALLOW_CUDA_TORCH=1 accepts the CUDA download"
+            fi
+            ;;
+    esac
+    export TORCH_INDEX_URL TORCH_FIND_LINKS ALLOW_CUDA_TORCH
 
     if [ "$apt_ok" -ne 2 ] && [ -n "$best_index" ]; then
         state_tmp=$(mktemp "$STATE_DIR/package-mirrors.XXXXXX") || die "cannot save package mirror selection"
-        printf '%s\n%s\n%s\n%s\n' "$APT_MIRROR" "$APT_SECURITY_MIRROR" "$PIP_INDEX_URL" "$TORCH_INDEX_URL" > "$state_tmp"
+        printf '%s\n%s\n%s\n%s\n%s\n' "$APT_MIRROR" "$APT_SECURITY_MIRROR" "$PIP_INDEX_URL" "$TORCH_INDEX_URL" "$TORCH_FIND_LINKS" > "$state_tmp"
         chmod 600 "$state_tmp"
         mv -f "$state_tmp" "$STATE_DIR/package-mirrors"
         as_owner "$STATE_DIR/package-mirrors"

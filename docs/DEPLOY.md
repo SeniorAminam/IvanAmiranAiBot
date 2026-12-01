@@ -21,9 +21,10 @@ sudo bash scripts/deploy.sh --no-proxy
 
 ## وابستگی‌ها و آینه‌ها
 
-- بسته‌های pip از آینهٔ PyPI ایرانی نصب می‌شوند، ولی `torch` جدا و از `https://download.pytorch.org/whl/cpu` می‌آید. چرخ `torch` روی PyPI حدود ۴ گیگ وابستگی CUDA 13 (`cuda-toolkit`، `cudnn-cu13`، `nccl`، `triton`) با خودش می‌آورد که این ایمیج لازمشان ندارد: Whisper روی CTranslate2 اجرا می‌شود و bge-m3 روی CPU. همان دانلود روی دیسک ۲۰ گیگی سرور شکست می‌خورد.
-- اگر آن آدرس از سرور در دسترس نباشد، بیلد با خط `WARN: ... unreachable` به `torch` آینهٔ PyPI برمی‌گردد؛ یعنی همان مسیر سنگین و کند. برای خاموش کردن عمدی: `TORCH_INDEX_URL=` را در `.env` خالی بگذارید.
-- بعد از بیلد، خط `torch <version> cuda_build <None|cuda>` در لاگ نشان می‌دهد کدام نسخه نصب شده است.
+- بسته‌های pip از آینهٔ PyPI ایرانی نصب می‌شوند، ولی `torch` جدا و از یک منبع چرخ CPU می‌آید. چرخ `torch` روی PyPI حدود ۱٫۲ گیگ وابستگی CUDA 13 (`cuda-toolkit`، `cudnn-cu13`، `nccl`، `cuda-cusparselt`، `triton`) با خودش می‌آورد که این ایمیج لازمشان ندارد: Whisper روی CTranslate2 اجرا می‌شود و bge-m3 روی CPU.
+- `deploy.sh` پیش از بیلد این منابع را به ترتیب امتحان می‌کند و اولین منبعی که واقعاً چرخ `torch` را سرو کند به بیلد می‌دهد: `TORCH_INDEX_URL` (فهرست PEP 503)، سپس `TORCH_FIND_LINKS` (پوشهٔ چرخ‌های تخت)، و در آخر فهرست‌های پیش‌فرض `TORCH_INDEXES` و `TORCH_LINKS`. پیش‌فرض‌ها: `download.pytorch.org/whl/cpu` (از این سرور فیلتر است)، `mirror.nju.edu.cn/pytorch/whl/cpu`، `mirrors.aliyun.com/pytorch-wheels/cpu` و `mirror.sjtu.edu.cn/pytorch-wheels/cpu`.
+- اگر هیچ منبعی جواب ندهد، بیلد عمداً در همان لایهٔ `torch` با پیام `ERROR: torch CPU wheels are unreachable ...` می‌ایستد تا ۲۰ گیگ دیسک صرف دانلود CUDA نشود. برای پذیرش عمدی همان مسیر سنگین: `ALLOW_CUDA_TORCH=1` در `.env`.
+- در لاگ بیلد، خط `torch CPU wheels: <url> (PEP 503 index|wheel directory)` و سپس `torch <version> cuda_build <None|cuda>` نشان می‌دهد کدام منبع و کدام نسخه استفاده شده است.
 
 ## اجرای Whisper روی GPU
 
