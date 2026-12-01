@@ -120,6 +120,25 @@ while [ $# -gt 0 ]; do
 done
 
 # --------------------------------------------------------------------------
+# single instance: a second deploy would fight over images, ports and .env.
+# The lock is taken before detaching so a concurrent run fails on the
+# operator's terminal instead of inside a brand-new log file, and it is held
+# on fd 9, which the detached child inherits.
+# --------------------------------------------------------------------------
+exec 9>"$STATE_DIR/deploy.lock"
+if command -v flock >/dev/null 2>&1; then
+    if ! flock -n 9; then
+        running=$(cat "$STATE_DIR/deploy.pid" 2>/dev/null || true)
+        printf 'ERROR: another deploy is already running (pid %s, lock %s/deploy.lock)\n' \
+            "${running:-unknown}" "$STATE_DIR" >&2
+        printf 'inspect: ps -ef | grep deploy.sh     log: %s/deploy.log\n' "$LOG_DIR" >&2
+        exit 1
+    fi
+else
+    printf 'WARN: flock is missing; a concurrent run cannot be detected reliably\n' >&2
+fi
+
+# --------------------------------------------------------------------------
 # detach: the child gets its own session and its own log file
 # --------------------------------------------------------------------------
 if [ -z "${DEPLOY_RUNNING:-}" ] && [ "$FOREGROUND" -eq 0 ]; then
@@ -200,13 +219,6 @@ trap 'rm -f "$STATE_DIR/deploy.pid" 2>/dev/null || true; printf "\n[END] %s  (%s
 trap 'printf "\n[STOP] interrupted\n"; exit 130' INT
 trap 'printf "\n[STOP] terminated\n"; exit 143' TERM
 
-# single instance: a second deploy would fight over images and .env
-exec 9>"$STATE_DIR/deploy.lock"
-if have flock; then
-    flock -n 9 || die "another deploy is already running (lock: $STATE_DIR/deploy.lock)"
-else
-    warn "flock is missing; a concurrent run cannot be detected reliably"
-fi
 printf '%s\n' "$$" > "$STATE_DIR/deploy.pid"
 
 step "host"
@@ -1352,12 +1364,16 @@ fi
 ensure_docker
 docker compose config --quiet || die "docker compose config is invalid"
 
-if [ "$NO_BUILD" -eq 0 ] && [ "$FINGERPRINT_CHANGED" -eq 1 ] && [ "$AVAIL" -lt 12 ]; then
-    warn "low disk (${AVAIL}G) before a rebuild; removing dangling images while preserving BuildKit cache"
+if [ "$NO_BUILD" -eq 0 ] && [ "$FINGERPRINT_CHANGED" -eq 1 ] && [ "$AVAIL" -lt 15 ]; then
+    # An interrupted build keeps every finished layer as BuildKit cache; three
+    # or four failed attempts are enough to fill the volume. Reclaim it before
+    # adding another one, then build from whatever survives.
+    warn "low disk (${AVAIL}G) before a rebuild; reclaiming BuildKit cache and dangling images from earlier runs"
+    docker builder prune -af >/dev/null 2>&1 || true
     docker image prune -f >/dev/null 2>&1 || true
     AVAIL=$(avail_gb)
     say "disk after cleanup: ${AVAIL}G free"
-    [ "$AVAIL" -ge 8 ] || die "not enough disk to build (${AVAIL}G free)"
+    [ "$AVAIL" -ge 6 ] || die "not enough disk to build (${AVAIL}G free); free space on / and rerun"
 fi
 
 [ "$ROLLBACK" -eq 1 ] || ensure_proxy
@@ -1487,7 +1503,8 @@ if [ "$build_needed" -eq 1 ]; then
         [ "$attempt" -lt 3 ] || break
         rotate_pypi_index || warn "no other PyPI index to try; retrying with the same one"
         if [ "$(avail_gb)" -lt 8 ]; then
-            warn "disk is low; pruning dangling images while preserving BuildKit cache"
+            warn "disk is low; reclaiming BuildKit cache and dangling images before the next attempt"
+            docker builder prune -af >/dev/null 2>&1 || true
             docker image prune -f >/dev/null 2>&1 || true
             [ "$(avail_gb)" -ge 4 ] || die "out of disk while building ($(avail_gb)G free)"
         fi
