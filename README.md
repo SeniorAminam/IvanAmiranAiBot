@@ -193,8 +193,8 @@ DATABASE_URL="sqlite://" python -m unittest tests.test_core -v
 ## اجرای Whisper روی GPU
 
 ```bash
-sudo bash scripts/deploy.sh --no-proxy --gpu
-docker compose exec -T worker python scripts/gpu_preflight.py
+sudo bash scripts/deploy.sh --no-proxy --gpu     # خود دیپلوی هم preflight را اجرا می‌کند
+docker compose exec -T worker python scripts/gpu_preflight.py   # اجرای دستی
 ```
 
 `--gpu` ایمیج را با کتابخانه‌های CUDA می‌سازد، `worker` را به GPU وصل می‌کند و Whisper را در `float16` اجرا می‌کند؛ اگر کتابخانه‌ها لود نشوند، خود کد به CPU برمی‌گردد و `stt.device.fallback` را لاگ می‌کند. جزئیات و راه برگشت در [`docs/DEPLOY.md`](docs/DEPLOY.md).

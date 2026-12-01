@@ -24,8 +24,8 @@ sudo bash scripts/deploy.sh --no-proxy
 پیش‌نیاز روی میزبان: درایور NVIDIA + `nvidia-container-toolkit` (`nvidia-ctk runtime configure --runtime=docker` و ری‌استارت docker).
 
 ```bash
-sudo bash scripts/deploy.sh --no-proxy --gpu
-docker compose exec -T worker python scripts/gpu_preflight.py
+sudo bash scripts/deploy.sh --no-proxy --gpu   # در پایان، preflight را خودش اجرا و در لاگ ثبت می‌کند
+docker compose exec -T worker python scripts/gpu_preflight.py   # اجرای دستی همین چک
 ```
 
 - `--gpu` سه کار می‌کند: ایمیج را با `WITH_CUDA=1` می‌سازد (cuBLAS 12 + cuDNN 9 داخل ایمیج)، `STT_DEVICE=cuda` و `STT_COMPUTE_TYPE=float16` را به `worker` می‌دهد، و یک GPU به آن رزرو می‌کند.

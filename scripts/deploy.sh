@@ -1137,6 +1137,8 @@ compute_fingerprint() {
         # Runtime Compose changes do not change the Python application image.
         sha256sum Dockerfile .dockerignore requirements.txt requirements-ml.txt 2>/dev/null || true
         sha256sum worker.py 2>/dev/null || true
+        # baked into the image so the GPU preflight can run inside the worker
+        sha256sum scripts/gpu_preflight.py 2>/dev/null || true
         find app -type f -not -path '*/__pycache__/*' -print0 2>/dev/null \
             | sort -z | xargs -0 -r sha256sum 2>/dev/null || true
     } | sha256sum | awk '{print $1}'
@@ -1489,6 +1491,17 @@ if printf '%s\n' "$running" | grep -qx postgres; then
     tables=$(docker compose exec -T postgres psql -U ivan -d ivan -tAc \
         "select count(*) from pg_tables where schemaname='public'" 2>/dev/null | tr -dc '0-9' || true)
     say "public tables: ${tables:-?}"
+fi
+
+# The GPU path is only useful if CUDA actually loads inside the worker image;
+# check it here so a silent fallback to cpu/int8 shows up in the deploy log.
+if [ "$GPU_ENABLED" = "1" ]; then
+    if docker compose exec -T worker python scripts/gpu_preflight.py; then
+        say "gpu: worker can run faster-whisper on CUDA"
+    else
+        warn "gpu: preflight failed inside the worker image; transcription will fall back to cpu/int8"
+        say "fix the checks above, then rerun: sudo bash scripts/deploy.sh --gpu"
+    fi
 fi
 
 # ==========================================================================

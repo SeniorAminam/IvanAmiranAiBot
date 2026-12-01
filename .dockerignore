@@ -15,7 +15,10 @@ __pycache__
 *.pyc
 .pytest_cache
 tests
-scripts
+# Exclude the scripts directory's contents, not the directory itself: Docker
+# cannot re-include a file from inside an excluded directory, which is how
+# scripts/gpu_preflight.py ended up missing from the worker image.
+scripts/*
 !scripts/gpu_preflight.py
 README.md
 *.zip
